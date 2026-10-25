@@ -1,0 +1,491 @@
+"""
+Vera Bishop
+Core Validation Layer
+---------------------
+
+Module:
+    vera.core.validation
+
+Purpose:
+    Provides small, deterministic validation primitives used to
+    protect Vera's internal data contracts.
+
+Design principles:
+
+    1. Validate at system boundaries.
+    2. Keep validation deterministic.
+    3. Do not mutate caller-owned data.
+    4. Do not perform I/O.
+    5. Do not perform logging.
+    6. Do not perform recovery.
+    7. Do not silently repair invalid data.
+    8. Raise Vera-specific errors when requested.
+    9. Keep domain-specific validation in domain modules.
+   10. Prefer explicit validation over implicit coercion.
+
+This module intentionally uses only the Python standard library.
+
+Important architectural distinction:
+
+    validation.py
+        determines whether data satisfies a contract.
+
+    errors.py
+        defines what kind of failure occurred.
+
+    recovery/orchestration layers
+        decide what to do about the failure.
+"""
+
+from collections.abc import Mapping, Sequence
+
+from .errors import (
+    ConfigurationValueError,
+    DataContractError,
+    DeserializationError,
+)
+
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+
+MIN_FLOAT = float("-inf")
+MAX_FLOAT = float("inf")
+
+
+# ============================================================
+# BASIC TYPE VALIDATION
+# ============================================================
+
+def require_type(value, expected_type, name="value"):
+    """
+    Require that value is an instance of expected_type.
+
+    Returns:
+        The original value.
+
+    Raises:
+        DataContractError
+    """
+    if not isinstance(value, expected_type):
+        raise DataContractError(
+            f"{name} must be of type "
+            f"{_type_name(expected_type)}, got "
+            f"{type(value).__name__}."
+        )
+
+    return value
+
+
+def optional_type(value, expected_type, name="value"):
+    """
+    Validate a value that may legitimately be None.
+
+    Returns:
+        The original value.
+    """
+    if value is None:
+        return None
+
+    return require_type(value, expected_type, name)
+
+
+def _type_name(expected_type):
+    """
+    Produce a readable type name for error messages.
+    """
+    if isinstance(expected_type, tuple):
+        return " or ".join(t.__name__ for t in expected_type)
+
+    return expected_type.__name__
+
+
+# ============================================================
+# STRING VALIDATION
+# ============================================================
+
+def require_non_empty_string(value, name="value"):
+    """
+    Require a non-empty string.
+
+    Whitespace-only strings are rejected.
+    """
+    require_type(value, str, name)
+
+    if not value.strip():
+        raise DataContractError(
+            f"{name} must not be empty."
+        )
+
+    return value
+
+
+def validate_string_length(
+    value,
+    minimum=None,
+    maximum=None,
+    name="value",
+):
+    """
+    Validate string length without modifying the string.
+    """
+    require_type(value, str, name)
+
+    length = len(value)
+
+    if minimum is not None and length < minimum:
+        raise DataContractError(
+            f"{name} must contain at least {minimum} characters; "
+            f"got {length}."
+        )
+
+    if maximum is not None and length > maximum:
+        raise DataContractError(
+            f"{name} must contain no more than {maximum} characters; "
+            f"got {length}."
+        )
+
+    return value
+
+
+# ============================================================
+# NUMERIC VALIDATION
+# ============================================================
+
+def require_numeric(value, name="value"):
+    """
+    Require an integer or floating-point number.
+
+    bool is deliberately rejected because Python treats bool as
+    a subclass of int.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DataContractError(
+            f"{name} must be numeric; got {type(value).__name__}."
+        )
+
+    return value
+
+
+def validate_range(
+    value,
+    minimum=None,
+    maximum=None,
+    name="value",
+):
+    """
+    Validate a numeric value against optional inclusive boundaries.
+    """
+    require_numeric(value, name)
+
+    if minimum is not None and value < minimum:
+        raise ConfigurationValueError(
+            f"{name} must be >= {minimum}; got {value}."
+        )
+
+    if maximum is not None and value > maximum:
+        raise ConfigurationValueError(
+            f"{name} must be <= {maximum}; got {value}."
+        )
+
+    return value
+
+
+def validate_unit_interval(value, name="value"):
+    """
+    Validate a value in the closed interval [0.0, 1.0].
+
+    Useful for:
+
+        normalized confidence
+        probabilities
+        trait values
+        normalized sensor values
+        weighting factors
+    """
+    return validate_range(
+        value,
+        minimum=0.0,
+        maximum=1.0,
+        name=name,
+    )
+
+
+# ============================================================
+# COLLECTION VALIDATION
+# ============================================================
+
+def require_mapping(value, name="value"):
+    """
+    Require mapping-like data.
+
+    Useful at serialization/deserialization boundaries.
+    """
+    if not isinstance(value, Mapping):
+        raise DeserializationError(
+            f"{name} must be a mapping/dictionary."
+        )
+
+    return value
+
+
+def require_sequence(value, name="value"):
+    """
+    Require a sequence while deliberately excluding strings and
+    bytes, which are technically sequences but are rarely intended
+    as collection containers in Vera's data contracts.
+    """
+    if (
+        isinstance(value, (str, bytes, bytearray))
+        or not isinstance(value, Sequence)
+    ):
+        raise DataContractError(
+            f"{name} must be a sequence."
+        )
+
+    return value
+
+
+def validate_collection_size(
+    value,
+    minimum=None,
+    maximum=None,
+    name="collection",
+):
+    """
+    Validate the size of a collection.
+    """
+    if not hasattr(value, "__len__"):
+        raise DataContractError(
+            f"{name} has no measurable length."
+        )
+
+    size = len(value)
+
+    if minimum is not None and size < minimum:
+        raise DataContractError(
+            f"{name} must contain at least {minimum} items; "
+            f"got {size}."
+        )
+
+    if maximum is not None and size > maximum:
+        raise DataContractError(
+            f"{name} must contain no more than {maximum} items; "
+            f"got {size}."
+        )
+
+    return value
+
+
+# ============================================================
+# MAPPING / SCHEMA VALIDATION
+# ============================================================
+
+def require_keys(
+    mapping,
+    required,
+    name="mapping",
+):
+    """
+    Require that all specified keys exist.
+
+    Does not reject additional keys.
+
+    This distinction is intentional.
+
+    Future versions of Vera may add fields to persisted structures.
+    Rejecting unknown keys everywhere would make forward-compatible
+    evolution unnecessarily difficult.
+    """
+    require_mapping(mapping, name)
+
+    missing = [
+        key for key in required
+        if key not in mapping
+    ]
+
+    if missing:
+        raise DeserializationError(
+            f"{name} is missing required keys: "
+            f"{', '.join(map(str, missing))}."
+        )
+
+    return mapping
+
+
+def validate_key_types(
+    mapping,
+    schema,
+    name="mapping",
+):
+    """
+    Validate selected mapping values against a simple type schema.
+
+    Example:
+
+        validate_key_types(
+            data,
+            {
+                "name": str,
+                "energy": (int, float),
+            },
+        )
+    """
+    require_mapping(mapping, name)
+
+    for key, expected_type in schema.items():
+        if key not in mapping:
+            continue
+
+        require_type(
+            mapping[key],
+            expected_type,
+            f"{name}[{key!r}]",
+        )
+
+    return mapping
+
+
+# ============================================================
+# ENUMERATION VALIDATION
+# ============================================================
+
+def validate_choice(
+    value,
+    choices,
+    name="value",
+):
+    """
+    Require that value belongs to an explicitly defined set.
+    """
+    if value not in choices:
+        raise ConfigurationValueError(
+            f"{name} must be one of {sorted(choices)!r}; "
+            f"got {value!r}."
+        )
+
+    return value
+
+
+# ============================================================
+# BOOLEAN VALIDATION
+# ============================================================
+
+def require_bool(value, name="value"):
+    """
+    Require an actual bool.
+
+    Integer 0/1 values are intentionally not accepted.
+    """
+    if not isinstance(value, bool):
+        raise DataContractError(
+            f"{name} must be bool; got {type(value).__name__}."
+        )
+
+    return value
+
+
+# ============================================================
+# OBJECT CONTRACT VALIDATION
+# ============================================================
+
+def require_attribute(
+    obj,
+    attribute,
+    name="object",
+):
+    """
+    Require that an object exposes a specified attribute.
+
+    This checks interface presence only.
+
+    It does not attempt to determine whether the attribute itself
+    contains valid data.
+    """
+    if not hasattr(obj, attribute):
+        raise DataContractError(
+            f"{name} does not provide required attribute "
+            f"{attribute!r}."
+        )
+
+    return obj
+
+
+# ============================================================
+# SAFE VALIDATION WRAPPER
+# ============================================================
+
+def validate(
+    value,
+    validator,
+    *,
+    name="value",
+):
+    """
+    Run a supplied validation function.
+
+    The validator is expected to either:
+
+        return a validated value
+
+    or:
+
+        raise a Vera-specific exception.
+
+    This function intentionally does not catch arbitrary exceptions.
+
+    Unexpected programming errors should remain visible rather than
+    being misclassified as ordinary validation failures.
+    """
+    if not callable(validator):
+        raise TypeError("validator must be callable.")
+
+    try:
+        return validator(value)
+    except (DataContractError, ConfigurationValueError):
+        raise
+    except Exception as exc:
+        raise DataContractError(
+            f"Validation failed unexpectedly for {name}: {exc}"
+        ) from exc
+
+
+# ============================================================
+# INTERNAL CONSISTENCY HELPERS
+# ============================================================
+
+def ensure_finite_number(value, name="value"):
+    """
+    Require a finite numeric value.
+
+    Rejects:
+
+        NaN
+        +infinity
+        -infinity
+    """
+    import math
+
+    require_numeric(value, name)
+
+    if not math.isfinite(value):
+        raise DataContractError(
+            f"{name} must be finite; got {value!r}."
+        )
+
+    return value
+
+
+def ensure_distinct(values, name="values"):
+    """
+    Require that all elements in a collection are unique.
+    """
+    require_sequence(values, name)
+
+    if len(set(values)) != len(values):
+        raise DataContractError(
+            f"{name} must contain unique values."
+        )
+
+    return values

@@ -1,0 +1,1783 @@
+"""
+Vera Bishop — core/cognition/concepts.py
+========================================
+
+Version: 0.1.0
+Status: Cognitive foundation / contract-oriented implementation
+
+Hierarchy position:
+    068  core/cognition/__init__.py
+    069  core/cognition/attention.py
+    070  core/cognition/causal.py
+    071  core/cognition/cellular_memory.py
+    072  core/cognition/concepts.py        <-- this module
+    073  core/cognition/hypotheses.py
+    074  core/cognition/metacognition.py
+    075  core/cognition/planning.py
+    076  core/cognition/prediction.py
+    077  core/cognition/reasoning.py
+    078  core/cognition/thought_lattice_adapter.py
+    079  core/cognition/working_memory.py
+
+Purpose
+-------
+Provide Vera with a bounded symbolic concept layer.
+
+A concept is an organized cognitive representation of something Vera
+can recognize, discuss, associate, compare, reason about, or learn.
+
+Examples:
+
+    "tree"
+    "temperature"
+    "friendship"
+    "Python"
+    "danger"
+    "camera"
+    "rain"
+
+This module does NOT attempt to create consciousness.
+
+It does NOT determine:
+    * what Vera should believe
+    * what Vera should say
+    * what Vera should do
+    * whether a concept is objectively true
+    * whether a concept represents a physical object
+    * whether Vera is conscious
+
+Instead, it provides structured representations that other cognitive
+systems can use.
+
+Architectural principle
+-----------------------
+Concepts are representations, not reality.
+
+A concept may contain:
+
+    identity
+    aliases
+    attributes
+    categories
+    associations
+    confidence
+    provenance
+    usage statistics
+    timestamps
+
+The concept layer therefore acts as a semantic substrate between
+incoming interpretation and higher-level cognition.
+
+Relationship to surrounding systems
+-----------------------------------
+Perception / interpretation
+        |
+        v
+    Concept formation
+        |
+        +------> Thought Lattice
+        |
+        +------> Memory
+        |
+        +------> Causal Model
+        |
+        +------> Hypotheses
+        |
+        +------> Reasoning
+        |
+        v
+    Higher cognition
+
+Important boundary
+------------------
+This module should not become a second memory system.
+
+Long-term episodic memory belongs to memory infrastructure.
+
+Associative graph behavior belongs primarily to the Thought Lattice.
+
+Causal direction belongs to causal.py.
+
+Concepts provide semantic identity and structured properties.
+
+Design goals
+------------
+1. Explicit semantic identity.
+2. Bounded data structures.
+3. Explainability.
+4. Provenance preservation.
+5. Confidence without pretending certainty.
+6. Alias handling.
+7. Category membership.
+8. Attribute management.
+9. Association metadata.
+10. Serialization compatibility.
+11. Deterministic behavior.
+12. Safe future learning integration.
+13. Separation from personality.
+14. Separation from executive control.
+15. No unrestricted self-modification.
+
+Future expansion
+----------------
+This module may eventually support:
+
+    ontology integration
+    embedding adapters
+    multimodal concept grounding
+    concept abstraction
+    hierarchical categories
+    semantic similarity
+    concept drift detection
+    learned prototypes
+    contradiction tracking
+    context-dependent meanings
+
+Those capabilities should be added as separate modules when complexity
+warrants separation rather than turning this file into a monolith.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+import time
+from typing import Any, Iterable
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_CONCEPTS = 4096
+DEFAULT_MAX_ALIASES = 32
+DEFAULT_MAX_CATEGORIES = 32
+DEFAULT_MAX_ATTRIBUTES = 64
+DEFAULT_MAX_ASSOCIATIONS = 64
+DEFAULT_MAX_PROVENANCE = 32
+
+DEFAULT_CONFIDENCE = 0.5
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+MIN_ASSOCIATION_WEIGHT = -1.0
+MAX_ASSOCIATION_WEIGHT = 1.0
+
+
+# ============================================================================
+# SECTION 2 — ENUMERATIONS
+# ============================================================================
+
+class ConceptStatus(str, Enum):
+    """
+    Current epistemic/operational state of a concept.
+    """
+
+    CANDIDATE = "candidate"
+    ACTIVE = "active"
+    UNCERTAIN = "uncertain"
+    DEPRECATED = "deprecated"
+
+
+class AssociationType(str, Enum):
+    """
+    Semantic relationship between two concepts.
+
+    ASSOCIATED:
+        General relationship.
+
+    SIMILAR:
+        Concepts share meaningful properties.
+
+    CONTRAST:
+        Concepts differ in an important way.
+
+    PART_OF:
+        Source concept belongs to target concept.
+
+    INSTANCE_OF:
+        Source concept is an instance of target concept.
+
+    DERIVED_FROM:
+        Source concept was formed from target concept.
+
+    RELATED_TO:
+        Generic semantic relationship.
+    """
+
+    ASSOCIATED = "associated"
+    SIMILAR = "similar"
+    CONTRAST = "contrast"
+    PART_OF = "part_of"
+    INSTANCE_OF = "instance_of"
+    DERIVED_FROM = "derived_from"
+    RELATED_TO = "related_to"
+
+
+class ProvenanceType(str, Enum):
+    """
+    Origin of concept information.
+    """
+
+    OBSERVATION = "observation"
+    USER_INPUT = "user_input"
+    MEMORY = "memory"
+    INFERENCE = "inference"
+    LEARNING = "learning"
+    SYSTEM = "system"
+    UNKNOWN = "unknown"
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Clamp a numeric value to a bounded range."""
+    return max(
+        minimum,
+        min(maximum, float(value)),
+    )
+
+
+def _safe_timestamp(value: Any) -> float:
+    """
+    Convert an arbitrary timestamp into a finite float.
+
+    Invalid values are replaced with the current time.
+    """
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return time.time()
+
+    if not math.isfinite(result):
+        return time.time()
+
+    return result
+
+
+def _normalize_name(value: str) -> str:
+    """
+    Produce a deterministic canonical concept identifier.
+
+    This intentionally performs only conservative normalization.
+
+    It does NOT attempt natural-language stemming or semantic rewriting.
+    """
+    return " ".join(str(value).strip().lower().split())
+
+
+def _clean_text(value: Any) -> str:
+    """Convert a value to clean textual representation."""
+    return str(value).strip()
+
+
+# ============================================================================
+# SECTION 4 — PROVENANCE
+# ============================================================================
+
+@dataclass(frozen=True)
+class ConceptProvenance:
+    """
+    Records where a piece of concept information originated.
+
+    Provenance is intentionally lightweight.
+
+    It allows Vera to distinguish:
+
+        "I observed this."
+
+        "A user told me this."
+
+        "I inferred this."
+
+        "This came from memory."
+
+    without claiming that any source is automatically truthful.
+    """
+
+    source: str
+    provenance_type: ProvenanceType = ProvenanceType.UNKNOWN
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    reference_id: str | None = None
+    description: str | None = None
+
+    timestamp: float = field(
+        default_factory=time.time
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "source",
+            _clean_text(self.source),
+        )
+
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "timestamp",
+            _safe_timestamp(self.timestamp),
+        )
+
+
+# ============================================================================
+# SECTION 5 — CONCEPT ASSOCIATION
+# ============================================================================
+
+@dataclass
+class ConceptAssociation:
+    """
+    Represents a semantic association between two concepts.
+
+    weight:
+        Signed relationship strength.
+
+        +1.0 = strongly reinforcing
+         0.0 = weak/neutral
+        -1.0 = strongly contrasting/inhibitory
+
+    confidence:
+        Confidence in the association itself.
+
+    This is deliberately NOT a replacement for causal.py.
+
+    A semantic association does not imply causation.
+    """
+
+    target: str
+
+    association_type: AssociationType = (
+        AssociationType.RELATED_TO
+    )
+
+    weight: float = 0.0
+    confidence: float = DEFAULT_CONFIDENCE
+
+    observations: int = 0
+
+    created_at: float = field(
+        default_factory=time.time
+    )
+
+    updated_at: float = field(
+        default_factory=time.time
+    )
+
+    def __post_init__(self) -> None:
+        self.target = _normalize_name(self.target)
+
+        self.weight = _clamp(
+            self.weight,
+            MIN_ASSOCIATION_WEIGHT,
+            MAX_ASSOCIATION_WEIGHT,
+        )
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.created_at = _safe_timestamp(
+            self.created_at
+        )
+
+        self.updated_at = _safe_timestamp(
+            self.updated_at
+        )
+
+    def score(self) -> float:
+        """
+        Calculate a bounded association usefulness score.
+        """
+        return _clamp(
+            abs(self.weight) * self.confidence,
+            0.0,
+            1.0,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the association."""
+        return {
+            "target": self.target,
+            "association_type": self.association_type.value,
+            "weight": self.weight,
+            "confidence": self.confidence,
+            "observations": self.observations,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+# ============================================================================
+# SECTION 6 — CONCEPT
+# ============================================================================
+
+@dataclass
+class Concept:
+    """
+    Structured semantic representation.
+
+    A Concept is intentionally broader than a simple dictionary but
+    narrower than a complete ontology.
+
+    Example
+    -------
+    Concept(
+        name="tree",
+        categories={"plant", "organism"},
+        attributes={
+            "living": True,
+            "stationary": True,
+        },
+    )
+
+    Important:
+        Attributes are representations.
+
+        An attribute such as:
+
+            living = True
+
+        means the concept currently contains that representation.
+
+        It does not mean Vera has independently proven the claim.
+    """
+
+    name: str
+
+    description: str | None = None
+
+    status: ConceptStatus = ConceptStatus.CANDIDATE
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    aliases: set[str] = field(
+        default_factory=set
+    )
+
+    categories: set[str] = field(
+        default_factory=set
+    )
+
+    attributes: dict[str, Any] = field(
+        default_factory=dict
+    )
+
+    associations: dict[str, ConceptAssociation] = field(
+        default_factory=dict
+    )
+
+    provenance: list[ConceptProvenance] = field(
+        default_factory=list
+    )
+
+    usage_count: int = 0
+
+    created_at: float = field(
+        default_factory=time.time
+    )
+
+    updated_at: float = field(
+        default_factory=time.time
+    )
+
+    def __post_init__(self) -> None:
+        self.name = _normalize_name(self.name)
+
+        if not self.name:
+            raise ValueError(
+                "Concept name cannot be empty."
+            )
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.aliases = {
+            _normalize_name(alias)
+            for alias in self.aliases
+            if _normalize_name(alias)
+        }
+
+        self.categories = {
+            _normalize_name(category)
+            for category in self.categories
+            if _normalize_name(category)
+        }
+
+        self.created_at = _safe_timestamp(
+            self.created_at
+        )
+
+        self.updated_at = _safe_timestamp(
+            self.updated_at
+        )
+
+    # ------------------------------------------------------------------------
+    # Identity
+    # ------------------------------------------------------------------------
+
+    @property
+    def key(self) -> str:
+        """Canonical identifier."""
+        return self.name
+
+    def matches(self, value: str) -> bool:
+        """
+        Determine whether a value refers to this concept by canonical
+        name or registered alias.
+        """
+        normalized = _normalize_name(value)
+
+        return (
+            normalized == self.name
+            or normalized in self.aliases
+        )
+
+    # ------------------------------------------------------------------------
+    # Aliases
+    # ------------------------------------------------------------------------
+
+    def add_alias(
+        self,
+        alias: str,
+        *,
+        max_aliases: int = DEFAULT_MAX_ALIASES,
+    ) -> bool:
+        """
+        Add an alternate name.
+
+        Returns True if the alias was added.
+        """
+        normalized = _normalize_name(alias)
+
+        if not normalized:
+            return False
+
+        if normalized == self.name:
+            return False
+
+        if normalized in self.aliases:
+            return False
+
+        if len(self.aliases) >= max_aliases:
+            return False
+
+        self.aliases.add(normalized)
+        self.updated_at = time.time()
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # Categories
+    # ------------------------------------------------------------------------
+
+    def add_category(
+        self,
+        category: str,
+        *,
+        max_categories: int = DEFAULT_MAX_CATEGORIES,
+    ) -> bool:
+        """Add a semantic category."""
+        normalized = _normalize_name(category)
+
+        if not normalized:
+            return False
+
+        if normalized in self.categories:
+            return False
+
+        if len(self.categories) >= max_categories:
+            return False
+
+        self.categories.add(normalized)
+        self.updated_at = time.time()
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # Attributes
+    # ------------------------------------------------------------------------
+
+    def set_attribute(
+        self,
+        key: str,
+        value: Any,
+        *,
+        max_attributes: int = DEFAULT_MAX_ATTRIBUTES,
+    ) -> bool:
+        """
+        Set or replace one concept attribute.
+
+        Attributes are deliberately generic because later modules may
+        store numeric, textual, boolean, or structured representations.
+        """
+        normalized_key = _normalize_name(key)
+
+        if not normalized_key:
+            return False
+
+        if (
+            normalized_key not in self.attributes
+            and len(self.attributes) >= max_attributes
+        ):
+            return False
+
+        self.attributes[normalized_key] = value
+        self.updated_at = time.time()
+
+        return True
+
+    def get_attribute(
+        self,
+        key: str,
+        default: Any = None,
+    ) -> Any:
+        """Retrieve an attribute without raising an exception."""
+        return self.attributes.get(
+            _normalize_name(key),
+            default,
+        )
+
+    # ------------------------------------------------------------------------
+    # Associations
+    # ------------------------------------------------------------------------
+
+    def associate(
+        self,
+        target: str,
+        *,
+        association_type: AssociationType = (
+            AssociationType.RELATED_TO
+        ),
+        weight: float = 0.0,
+        confidence: float = DEFAULT_CONFIDENCE,
+        max_associations: int = DEFAULT_MAX_ASSOCIATIONS,
+    ) -> ConceptAssociation:
+        """
+        Create or update an association.
+
+        This stores semantic relationship metadata only.
+
+        It must not be interpreted as causal evidence.
+        """
+        normalized_target = _normalize_name(target)
+
+        if not normalized_target:
+            raise ValueError(
+                "Association target cannot be empty."
+            )
+
+        existing = self.associations.get(
+            normalized_target
+        )
+
+        if existing is not None:
+            existing.association_type = association_type
+            existing.weight = _clamp(
+                weight,
+                MIN_ASSOCIATION_WEIGHT,
+                MAX_ASSOCIATION_WEIGHT,
+            )
+            existing.confidence = _clamp(
+                confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            )
+            existing.observations += 1
+            existing.updated_at = time.time()
+
+            return existing
+
+        if (
+            len(self.associations)
+            >= max_associations
+        ):
+            raise MemoryError(
+                "Concept association capacity reached."
+            )
+
+        association = ConceptAssociation(
+            target=normalized_target,
+            association_type=association_type,
+            weight=weight,
+            confidence=confidence,
+            observations=1,
+        )
+
+        self.associations[
+            normalized_target
+        ] = association
+
+        self.updated_at = time.time()
+
+        return association
+
+    # ------------------------------------------------------------------------
+    # Provenance
+    # ------------------------------------------------------------------------
+
+    def add_provenance(
+        self,
+        provenance: ConceptProvenance,
+        *,
+        max_provenance: int = DEFAULT_MAX_PROVENANCE,
+    ) -> None:
+        """Add bounded provenance information."""
+        self.provenance.append(provenance)
+
+        if len(self.provenance) > max_provenance:
+            del self.provenance[:-max_provenance]
+
+        self.updated_at = time.time()
+
+    # ------------------------------------------------------------------------
+    # Usage
+    # ------------------------------------------------------------------------
+
+    def register_use(self) -> None:
+        """
+        Register one cognitive use of the concept.
+
+        This is intentionally simple.
+
+        Higher-level attention systems determine whether the use is
+        important, salient, or deserving of retention.
+        """
+        self.usage_count += 1
+        self.updated_at = time.time()
+
+    # ------------------------------------------------------------------------
+    # Confidence
+    # ------------------------------------------------------------------------
+
+    def update_confidence(
+        self,
+        evidence_confidence: float,
+        *,
+        supports: bool = True,
+        learning_rate: float = 0.10,
+    ) -> None:
+        """
+        Conservatively update concept confidence.
+
+        This is not a truth engine.
+
+        It simply provides a bounded adaptation mechanism for the
+        semantic representation.
+        """
+        evidence = _clamp(
+            evidence_confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        rate = _clamp(
+            learning_rate,
+            0.0,
+            1.0,
+        )
+
+        target = (
+            evidence
+            if supports
+            else 1.0 - evidence
+        )
+
+        self.confidence = _clamp(
+            self.confidence
+            + (target - self.confidence) * rate,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        if self.confidence < 0.25:
+            self.status = ConceptStatus.UNCERTAIN
+
+        elif self.confidence >= 0.50:
+            self.status = ConceptStatus.ACTIVE
+
+        self.updated_at = time.time()
+
+    # ------------------------------------------------------------------------
+    # Scoring
+    # ------------------------------------------------------------------------
+
+    def score(self) -> float:
+        """
+        Return a bounded semantic usefulness score.
+
+        This is NOT an intelligence score.
+
+        It combines confidence and usage.
+        """
+        usage_factor = min(
+            1.0,
+            math.log1p(
+                max(0, self.usage_count)
+            ) / 10.0,
+        )
+
+        return _clamp(
+            (self.confidence * 0.75)
+            + (usage_factor * 0.25),
+            0.0,
+            1.0,
+        )
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the concept into migration-friendly data."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "status": self.status.value,
+            "confidence": self.confidence,
+            "aliases": sorted(self.aliases),
+            "categories": sorted(self.categories),
+            "attributes": dict(self.attributes),
+            "associations": {
+                target: association.to_dict()
+                for target, association
+                in self.associations.items()
+            },
+            "provenance": [
+                {
+                    "source": item.source,
+                    "provenance_type": (
+                        item.provenance_type.value
+                    ),
+                    "confidence": item.confidence,
+                    "reference_id": item.reference_id,
+                    "description": item.description,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.provenance
+            ],
+            "usage_count": self.usage_count,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+# ============================================================================
+# SECTION 7 — CONCEPT STORE
+# ============================================================================
+
+class ConceptStore:
+    """
+    Bounded semantic concept registry.
+
+    Responsibilities
+    ----------------
+    * create concepts
+    * retrieve concepts
+    * resolve aliases
+    * update semantic properties
+    * manage bounded concept capacity
+    * provide category queries
+    * provide association queries
+    * serialize concept state
+
+    Non-responsibilities
+    --------------------
+    * episodic memory
+    * causal inference
+    * personality
+    * planning
+    * action selection
+    * sensory acquisition
+    * natural-language generation
+    """
+
+    def __init__(
+        self,
+        max_concepts: int = DEFAULT_MAX_CONCEPTS,
+        max_aliases_per_concept: int = DEFAULT_MAX_ALIASES,
+        max_categories_per_concept: int = DEFAULT_MAX_CATEGORIES,
+        max_attributes_per_concept: int = DEFAULT_MAX_ATTRIBUTES,
+        max_associations_per_concept: int = DEFAULT_MAX_ASSOCIATIONS,
+        max_provenance_per_concept: int = DEFAULT_MAX_PROVENANCE,
+    ) -> None:
+
+        if max_concepts < 1:
+            raise ValueError(
+                "max_concepts must be >= 1"
+            )
+
+        self.max_concepts = int(max_concepts)
+
+        self.max_aliases_per_concept = int(
+            max_aliases_per_concept
+        )
+
+        self.max_categories_per_concept = int(
+            max_categories_per_concept
+        )
+
+        self.max_attributes_per_concept = int(
+            max_attributes_per_concept
+        )
+
+        self.max_associations_per_concept = int(
+            max_associations_per_concept
+        )
+
+        self.max_provenance_per_concept = int(
+            max_provenance_per_concept
+        )
+
+        self._concepts: dict[str, Concept] = {}
+
+        self._aliases: dict[str, str] = {}
+
+    # ------------------------------------------------------------------------
+    # Creation
+    # ------------------------------------------------------------------------
+
+    def create(
+        self,
+        name: str,
+        *,
+        description: str | None = None,
+        confidence: float = DEFAULT_CONFIDENCE,
+        status: ConceptStatus = ConceptStatus.CANDIDATE,
+    ) -> Concept:
+
+        key = _normalize_name(name)
+
+        if not key:
+            raise ValueError(
+                "Concept name cannot be empty."
+            )
+
+        existing = self._concepts.get(key)
+
+        if existing is not None:
+            return existing
+
+        self._ensure_capacity()
+
+        concept = Concept(
+            name=key,
+            description=description,
+            confidence=confidence,
+            status=status,
+        )
+
+        self._concepts[key] = concept
+
+        return concept
+
+    def _ensure_capacity(self) -> None:
+        """
+        Remove the least useful concept when capacity is reached.
+
+        This is active-state management, not long-term memory deletion.
+
+        Long-term archival should be handled by memory infrastructure.
+        """
+        if len(self._concepts) < self.max_concepts:
+            return
+
+        weakest_key, _ = min(
+            self._concepts.items(),
+            key=lambda pair: (
+                pair[1].score(),
+                pair[1].updated_at,
+            ),
+        )
+
+        concept = self._concepts.pop(
+            weakest_key
+        )
+
+        for alias in concept.aliases:
+            self._aliases.pop(alias, None)
+
+    # ------------------------------------------------------------------------
+    # Retrieval
+    # ------------------------------------------------------------------------
+
+    def get(
+        self,
+        name: str,
+    ) -> Concept | None:
+        """Retrieve a concept by canonical name or alias."""
+        key = _normalize_name(name)
+
+        concept = self._concepts.get(key)
+
+        if concept is not None:
+            concept.register_use()
+            return concept
+
+        canonical = self._aliases.get(key)
+
+        if canonical is None:
+            return None
+
+        concept = self._concepts.get(canonical)
+
+        if concept is not None:
+            concept.register_use()
+
+        return concept
+
+    def require(
+        self,
+        name: str,
+    ) -> Concept:
+        """
+        Retrieve a concept or raise a clear error.
+        """
+        concept = self.get(name)
+
+        if concept is None:
+            raise KeyError(
+                f"Unknown concept: {name!r}"
+            )
+
+        return concept
+
+    # ------------------------------------------------------------------------
+    # Alias management
+    # ------------------------------------------------------------------------
+
+    def add_alias(
+        self,
+        concept_name: str,
+        alias: str,
+    ) -> bool:
+        """
+        Register an alias globally.
+
+        Alias collisions are rejected rather than silently redirected.
+        """
+        concept = self.get(concept_name)
+
+        if concept is None:
+            return False
+
+        normalized = _normalize_name(alias)
+
+        if not normalized:
+            return False
+
+        existing = self._aliases.get(normalized)
+
+        if existing is not None:
+            return existing == concept.name
+
+        if normalized in self._concepts:
+            return False
+
+        added = concept.add_alias(
+            normalized,
+            max_aliases=self.max_aliases_per_concept,
+        )
+
+        if not added:
+            return False
+
+        self._aliases[normalized] = concept.name
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # Categories
+    # ------------------------------------------------------------------------
+
+    def by_category(
+        self,
+        category: str,
+    ) -> list[Concept]:
+        """Return concepts belonging to a category."""
+        normalized = _normalize_name(category)
+
+        return sorted(
+            (
+                concept
+                for concept in self._concepts.values()
+                if normalized in concept.categories
+            ),
+            key=lambda concept: concept.score(),
+            reverse=True,
+        )
+
+    # ------------------------------------------------------------------------
+    # Associations
+    # ------------------------------------------------------------------------
+
+    def associate(
+        self,
+        source: str,
+        target: str,
+        *,
+        association_type: AssociationType = (
+            AssociationType.RELATED_TO
+        ),
+        weight: float = 0.0,
+        confidence: float = DEFAULT_CONFIDENCE,
+    ) -> ConceptAssociation:
+
+        concept = self.get(source)
+
+        if concept is None:
+            concept = self.create(source)
+
+        # Ensure the target concept has an identity in the store.
+        if self.get(target) is None:
+            self.create(target)
+
+        return concept.associate(
+            target,
+            association_type=association_type,
+            weight=weight,
+            confidence=confidence,
+            max_associations=(
+                self.max_associations_per_concept
+            ),
+        )
+
+    def related_to(
+        self,
+        concept_name: str,
+        *,
+        minimum_confidence: float = 0.0,
+        limit: int = 10,
+    ) -> list[ConceptAssociation]:
+        """Return strongest semantic associations."""
+        concept = self.get(concept_name)
+
+        if concept is None:
+            return []
+
+        threshold = _clamp(
+            minimum_confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        associations = [
+            association
+            for association
+            in concept.associations.values()
+            if association.confidence >= threshold
+        ]
+
+        associations.sort(
+            key=lambda association: association.score(),
+            reverse=True,
+        )
+
+        return associations[:max(0, limit)]
+
+    # ------------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------------
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+    ) -> list[Concept]:
+        """
+        Perform conservative lexical concept search.
+
+        This is intentionally NOT semantic embedding search.
+
+        A future semantic_search.py module can provide vector-based
+        retrieval without changing the core concept contract.
+        """
+        normalized = _normalize_name(query)
+
+        if not normalized:
+            return []
+
+        matches: list[tuple[int, Concept]] = []
+
+        for concept in self._concepts.values():
+
+            score = 0
+
+            if normalized == concept.name:
+                score += 100
+
+            elif normalized in concept.name:
+                score += 50
+
+            if normalized in concept.aliases:
+                score += 90
+
+            if any(
+                normalized in category
+                for category in concept.categories
+            ):
+                score += 20
+
+            if concept.description:
+                if normalized in concept.description.lower():
+                    score += 10
+
+            if score > 0:
+                matches.append(
+                    (score, concept)
+                )
+
+        matches.sort(
+            key=lambda pair: (
+                pair[0],
+                pair[1].score(),
+            ),
+            reverse=True,
+        )
+
+        return [
+            concept
+            for _, concept
+            in matches[:max(0, limit)]
+        ]
+
+    # ------------------------------------------------------------------------
+    # Maintenance
+    # ------------------------------------------------------------------------
+
+    def remove(
+        self,
+        name: str,
+    ) -> bool:
+        """Remove one active concept."""
+        concept = self.get(name)
+
+        if concept is None:
+            return False
+
+        self._concepts.pop(
+            concept.name,
+            None,
+        )
+
+        for alias in concept.aliases:
+            self._aliases.pop(alias, None)
+
+        return True
+
+    def clear(self) -> None:
+        """Clear the active concept store."""
+        self._concepts.clear()
+        self._aliases.clear()
+
+    def all_concepts(self) -> list[Concept]:
+        """Return active concepts ordered by usefulness."""
+        return sorted(
+            self._concepts.values(),
+            key=lambda concept: concept.score(),
+            reverse=True,
+        )
+
+    def __len__(self) -> int:
+        return len(self._concepts)
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the active concept store."""
+        return {
+            "max_concepts": self.max_concepts,
+            "max_aliases_per_concept": (
+                self.max_aliases_per_concept
+            ),
+            "max_categories_per_concept": (
+                self.max_categories_per_concept
+            ),
+            "max_attributes_per_concept": (
+                self.max_attributes_per_concept
+            ),
+            "max_associations_per_concept": (
+                self.max_associations_per_concept
+            ),
+            "max_provenance_per_concept": (
+                self.max_provenance_per_concept
+            ),
+            "concepts": [
+                concept.to_dict()
+                for concept in self._concepts.values()
+            ],
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "ConceptStore":
+        """Reconstruct a ConceptStore from serialized data."""
+        store = cls(
+            max_concepts=data.get(
+                "max_concepts",
+                DEFAULT_MAX_CONCEPTS,
+            ),
+            max_aliases_per_concept=data.get(
+                "max_aliases_per_concept",
+                DEFAULT_MAX_ALIASES,
+            ),
+            max_categories_per_concept=data.get(
+                "max_categories_per_concept",
+                DEFAULT_MAX_CATEGORIES,
+            ),
+            max_attributes_per_concept=data.get(
+                "max_attributes_per_concept",
+                DEFAULT_MAX_ATTRIBUTES,
+            ),
+            max_associations_per_concept=data.get(
+                "max_associations_per_concept",
+                DEFAULT_MAX_ASSOCIATIONS,
+            ),
+            max_provenance_per_concept=data.get(
+                "max_provenance_per_concept",
+                DEFAULT_MAX_PROVENANCE,
+            ),
+        )
+
+        for raw in data.get(
+            "concepts",
+            [],
+        ):
+            concept = Concept(
+                name=raw.get("name", ""),
+                description=raw.get("description"),
+                status=ConceptStatus(
+                    raw.get(
+                        "status",
+                        ConceptStatus.CANDIDATE.value,
+                    )
+                ),
+                confidence=raw.get(
+                    "confidence",
+                    DEFAULT_CONFIDENCE,
+                ),
+                aliases=set(
+                    raw.get(
+                        "aliases",
+                        [],
+                    )
+                ),
+                categories=set(
+                    raw.get(
+                        "categories",
+                        [],
+                    )
+                ),
+                attributes=dict(
+                    raw.get(
+                        "attributes",
+                        {},
+                    )
+                ),
+                usage_count=int(
+                    raw.get(
+                        "usage_count",
+                        0,
+                    )
+                ),
+                created_at=raw.get(
+                    "created_at",
+                    time.time(),
+                ),
+                updated_at=raw.get(
+                    "updated_at",
+                    time.time(),
+                ),
+            )
+
+            for target, raw_association in (
+                raw.get(
+                    "associations",
+                    {},
+                ).items()
+            ):
+                association = ConceptAssociation(
+                    target=target,
+                    association_type=AssociationType(
+                        raw_association.get(
+                            "association_type",
+                            AssociationType.RELATED_TO.value,
+                        )
+                    ),
+                    weight=raw_association.get(
+                        "weight",
+                        0.0,
+                    ),
+                    confidence=raw_association.get(
+                        "confidence",
+                        DEFAULT_CONFIDENCE,
+                    ),
+                    observations=int(
+                        raw_association.get(
+                            "observations",
+                            0,
+                        )
+                    ),
+                    created_at=raw_association.get(
+                        "created_at",
+                        time.time(),
+                    ),
+                    updated_at=raw_association.get(
+                        "updated_at",
+                        time.time(),
+                    ),
+                )
+
+                concept.associations[
+                    association.target
+                ] = association
+
+            for raw_provenance in raw.get(
+                "provenance",
+                [],
+            ):
+                concept.provenance.append(
+                    ConceptProvenance(
+                        source=raw_provenance.get(
+                            "source",
+                            "unknown",
+                        ),
+                        provenance_type=ProvenanceType(
+                            raw_provenance.get(
+                                "provenance_type",
+                                ProvenanceType.UNKNOWN.value,
+                            )
+                        ),
+                        confidence=raw_provenance.get(
+                            "confidence",
+                            DEFAULT_CONFIDENCE,
+                        ),
+                        reference_id=raw_provenance.get(
+                            "reference_id"
+                        ),
+                        description=raw_provenance.get(
+                            "description"
+                        ),
+                        timestamp=raw_provenance.get(
+                            "timestamp",
+                            time.time(),
+                        ),
+                    )
+                )
+
+            store._concepts[
+                concept.name
+            ] = concept
+
+            for alias in concept.aliases:
+                if alias not in store._aliases:
+                    store._aliases[
+                        alias
+                    ] = concept.name
+
+        return store
+
+
+# ============================================================================
+# SECTION 8 — CONCEPT RESOLVER
+# ============================================================================
+
+class ConceptResolver:
+    """
+    Small adapter for resolving references against a ConceptStore.
+
+    This exists to keep concept lookup logic separate from future
+    perception/NLP systems.
+
+    Later modules may adapt:
+
+        vision labels
+        speech recognition
+        language parsing
+        sensor interpretation
+        user input
+
+    into concept candidates without modifying ConceptStore itself.
+    """
+
+    def __init__(
+        self,
+        store: ConceptStore,
+    ) -> None:
+        self.store = store
+
+    def resolve(
+        self,
+        value: str,
+    ) -> Concept | None:
+        """Resolve an existing concept."""
+        return self.store.get(value)
+
+    def resolve_or_create(
+        self,
+        value: str,
+        *,
+        confidence: float = DEFAULT_CONFIDENCE,
+        source: str = "resolver",
+        provenance_type: ProvenanceType = (
+            ProvenanceType.SYSTEM
+        ),
+    ) -> Concept:
+
+        concept = self.store.get(value)
+
+        if concept is None:
+            concept = self.store.create(
+                value,
+                confidence=confidence,
+            )
+
+        concept.add_provenance(
+            ConceptProvenance(
+                source=source,
+                provenance_type=provenance_type,
+                confidence=confidence,
+                description=(
+                    "Concept resolved or created."
+                ),
+            ),
+            max_provenance=(
+                self.store.max_provenance_per_concept
+            ),
+        )
+
+        return concept
+
+
+# ============================================================================
+# SECTION 9 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-free smoke tests.
+
+    These tests verify the module's core contracts rather than claiming
+    semantic intelligence.
+    """
+
+    results: dict[str, bool] = {}
+
+    store = ConceptStore(
+        max_concepts=8,
+        max_aliases_per_concept=4,
+        max_categories_per_concept=4,
+        max_attributes_per_concept=8,
+        max_associations_per_concept=8,
+        max_provenance_per_concept=4,
+    )
+
+    # ------------------------------------------------------------------------
+    # Concept creation
+    # ------------------------------------------------------------------------
+
+    concept = store.create(
+        "Tree",
+        description="A plant-like organism.",
+        confidence=0.8,
+        status=ConceptStatus.ACTIVE,
+    )
+
+    results["creation"] = (
+        concept.name == "tree"
+        and concept.status == ConceptStatus.ACTIVE
+    )
+
+    # ------------------------------------------------------------------------
+    # Alias
+    # ------------------------------------------------------------------------
+
+    alias_added = store.add_alias(
+        "tree",
+        "oak tree",
+    )
+
+    results["alias"] = (
+        alias_added
+        and store.get("oak tree") is concept
+    )
+
+    # ------------------------------------------------------------------------
+    # Categories
+    # ------------------------------------------------------------------------
+
+    concept.add_category("plant")
+    concept.add_category("organism")
+
+    results["categories"] = (
+        "plant" in concept.categories
+        and "organism" in concept.categories
+    )
+
+    # ------------------------------------------------------------------------
+    # Attributes
+    # ------------------------------------------------------------------------
+
+    concept.set_attribute(
+        "living",
+        True,
+    )
+
+    results["attributes"] = (
+        concept.get_attribute("living") is True
+    )
+
+    # ------------------------------------------------------------------------
+    # Association
+    # ------------------------------------------------------------------------
+
+    store.create("forest")
+
+    association = store.associate(
+        "tree",
+        "forest",
+        association_type=AssociationType.PART_OF,
+        weight=0.8,
+        confidence=0.9,
+    )
+
+    results["association"] = (
+        association.target == "forest"
+        and association.association_type
+        == AssociationType.PART_OF
+    )
+
+    # ------------------------------------------------------------------------
+    # Provenance
+    # ------------------------------------------------------------------------
+
+    concept.add_provenance(
+        ConceptProvenance(
+            source="test",
+            provenance_type=ProvenanceType.OBSERVATION,
+            confidence=0.9,
+        )
+    )
+
+    results["provenance"] = (
+        len(concept.provenance) == 1
+    )
+
+    # ------------------------------------------------------------------------
+    # Resolver
+    # ------------------------------------------------------------------------
+
+    resolver = ConceptResolver(store)
+
+    results["resolver"] = (
+        resolver.resolve("oak tree")
+        is concept
+    )
+
+    # ------------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------------
+
+    results["search"] = (
+        concept
+        in store.search("oak")
+    )
+
+    # ------------------------------------------------------------------------
+    # Serialization round trip
+    # ------------------------------------------------------------------------
+
+    serialized = store.to_dict()
+
+    restored = ConceptStore.from_dict(
+        serialized
+    )
+
+    restored_tree = restored.get("tree")
+
+    results["round_trip"] = (
+        restored_tree is not None
+        and restored_tree.get_attribute("living")
+        is True
+        and "oak tree"
+        in restored_tree.aliases
+    )
+
+    # ------------------------------------------------------------------------
+    # Bounded confidence
+    # ------------------------------------------------------------------------
+
+    concept.update_confidence(
+        2.0
+    )
+
+    results["bounded_confidence"] = (
+        0.0
+        <= concept.confidence
+        <= 1.0
+    )
+
+    # ------------------------------------------------------------------------
+    # Concept identity
+    # ------------------------------------------------------------------------
+
+    results["identity"] = (
+        concept.matches("TREE")
+        and concept.matches("oak tree")
+        and not concept.matches("forest")
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 10 — DIRECT EXECUTION
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed
+        in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "ConceptStore self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print(
+        "ConceptStore self-test passed."
+    )

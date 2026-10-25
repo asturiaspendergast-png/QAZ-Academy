@@ -1,0 +1,447 @@
+"""
+Vera Bishop
+Core Types
+==========
+
+Module:
+    core_types.py
+
+Architectural Layer:
+    01 - Core Foundation
+
+Purpose:
+    Defines the shared, dependency-free data structures used for
+    communication between Vera's subsystems.
+
+This module intentionally contains DATA CONTRACTS rather than
+behavior-heavy intelligence.
+
+The goal is to prevent individual subsystems from inventing their
+own incompatible representations of:
+
+    - events
+    - observations
+    - system state
+    - resource state
+    - priorities
+    - processing modes
+
+This module should remain deliberately boring.
+
+That is a feature.
+
+A foundation layer becomes dangerous when it begins absorbing logic
+that belongs elsewhere.
+
+Design principles:
+    1. Explicit over implicit.
+    2. Immutable where practical.
+    3. Serializable.
+    4. Dependency-free.
+    5. Hardware-agnostic.
+    6. Model-agnostic.
+    7. Human-readable.
+    8. Stable interfaces.
+    9. No personality logic.
+   10. No cognition logic.
+
+Future modules should communicate through these contracts instead
+of reaching directly into each other's internal implementation.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Dict, Mapping, Optional, Tuple
+import time
+
+
+# ============================================================
+# VERSION
+# ============================================================
+
+CORE_TYPES_VERSION = "0.1.0"
+
+
+# ============================================================
+# ENUMERATIONS
+# ============================================================
+
+class EventType(str, Enum):
+    """
+    Broad categories of events entering or occurring inside Vera.
+
+    These are intentionally generic.
+
+    Sensor-specific details belong to perception modules.
+    Cognitive details belong to cognition modules.
+    """
+
+    SYSTEM = "system"
+    SENSOR = "sensor"
+    PERCEPTION = "perception"
+    MEMORY = "memory"
+    COGNITION = "cognition"
+    PERSONALITY = "personality"
+    ACTION = "action"
+    USER = "user"
+    ERROR = "error"
+
+
+class Priority(str, Enum):
+    """
+    Processing priority.
+
+    Priority is not equivalent to importance.
+
+    A high-priority event simply means the system should consider it
+    sooner. The later attention system can determine whether the
+    information is actually important.
+    """
+
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class ProcessingMode(str, Enum):
+    """
+    Vera's computational operating state.
+
+    These modes describe RESOURCE GOVERNANCE rather than intelligence
+    level.
+
+    They should eventually be controlled by the resource governor,
+    hardware telemetry, scheduler, and safety systems.
+    """
+
+    NORMAL = "normal"
+    ELEVATED = "elevated"
+    HIGH_LOAD = "high_load"
+    MAX_SAFE = "max_safe"
+    RESOURCE_LIMITED = "resource_limited"
+    EMERGENCY_THROTTLE = "emergency_throttle"
+
+
+class SensorType(str, Enum):
+    """
+    Hardware/perception categories.
+
+    Additional sensors can be added later without changing the
+    fundamental event architecture.
+    """
+
+    CAMERA = "camera"
+    MICROPHONE = "microphone"
+    ACCELEROMETER = "accelerometer"
+    BAROMETER = "barometer"
+    GPS = "gps"
+    TOUCH = "touch"
+    TEMPERATURE = "temperature"
+    HUMIDITY = "humidity"
+    SMOKE = "smoke"
+    CARBON_MONOXIDE = "carbon_monoxide"
+    UNKNOWN = "unknown"
+
+
+# ============================================================
+# EVENT
+# ============================================================
+
+@dataclass(frozen=True)
+class Event:
+    """
+    Generic message passed between Vera subsystems.
+
+    An Event describes WHAT happened.
+
+    It does not decide what Vera should think about it.
+
+    Parameters
+    ----------
+    event_type:
+        Broad event classification.
+
+    source:
+        Module or subsystem that generated the event.
+
+    payload:
+        Event-specific data.
+
+    priority:
+        Scheduling priority.
+
+    timestamp:
+        Creation time.
+
+    correlation_id:
+        Optional identifier allowing multiple events to be traced
+        back to the same originating interaction.
+    """
+
+    event_type: EventType
+    source: str
+    payload: Mapping[str, Any] = field(default_factory=dict)
+
+    priority: Priority = Priority.NORMAL
+
+    timestamp: float = field(default_factory=time.time)
+
+    correlation_id: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert the event into a JSON-friendly dictionary.
+
+        This deliberately does not perform JSON serialization itself.
+        Serialization belongs to infrastructure code.
+        """
+
+        return {
+            "event_type": self.event_type.value,
+            "source": self.source,
+            "payload": dict(self.payload),
+            "priority": self.priority.value,
+            "timestamp": self.timestamp,
+            "correlation_id": self.correlation_id,
+        }
+
+
+# ============================================================
+# SENSOR OBSERVATION
+# ============================================================
+
+@dataclass(frozen=True)
+class SensorObservation:
+    """
+    Raw or minimally processed observation from a physical sensor.
+
+    This is NOT perception.
+
+    Example:
+
+        Camera:
+            image frame
+
+        Microphone:
+            audio sample
+
+        Accelerometer:
+            x/y/z acceleration
+
+        GPS:
+            latitude/longitude
+
+    Higher-level interpretation belongs in perception modules.
+    """
+
+    sensor_type: SensorType
+
+    source: str
+
+    value: Any
+
+    timestamp: float = field(default_factory=time.time)
+
+    confidence: float = 1.0
+
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def normalized_confidence(self) -> float:
+        """
+        Return confidence safely constrained to [0, 1].
+        """
+
+        return max(0.0, min(1.0, float(self.confidence)))
+
+
+# ============================================================
+# SYSTEM RESOURCE STATE
+# ============================================================
+
+@dataclass(frozen=True)
+class ResourceState:
+    """
+    Snapshot of computational/environmental resource conditions.
+
+    This is intentionally hardware-neutral.
+
+    Hardware-specific adapters will populate it later.
+
+    Examples include:
+
+        CPU utilization
+        memory utilization
+        GPU utilization
+        temperature
+        battery level
+        available storage
+        thermal throttling
+    """
+
+    cpu_percent: float = 0.0
+
+    memory_percent: float = 0.0
+
+    gpu_percent: Optional[float] = None
+
+    temperature_c: Optional[float] = None
+
+    battery_percent: Optional[float] = None
+
+    storage_percent: Optional[float] = None
+
+    thermal_throttling: bool = False
+
+    timestamp: float = field(default_factory=time.time)
+
+    def safe_cpu_percent(self) -> float:
+        return max(0.0, min(100.0, self.cpu_percent))
+
+    def safe_memory_percent(self) -> float:
+        return max(0.0, min(100.0, self.memory_percent))
+
+
+# ============================================================
+# SYSTEM STATE
+# ============================================================
+
+@dataclass
+class SystemState:
+    """
+    Runtime state shared at the orchestration level.
+
+    This is NOT Vera's personality and NOT her memory.
+
+    It describes the condition of the running system.
+    """
+
+    processing_mode: ProcessingMode = ProcessingMode.NORMAL
+
+    active: bool = True
+
+    interaction_count: int = 0
+
+    last_event_timestamp: Optional[float] = None
+
+    resource_state: ResourceState = field(
+        default_factory=ResourceState
+    )
+
+    def record_event(self, timestamp: Optional[float] = None) -> None:
+        """
+        Update system-level interaction bookkeeping.
+        """
+
+        self.interaction_count += 1
+        self.last_event_timestamp = (
+            time.time() if timestamp is None else timestamp
+        )
+
+
+# ============================================================
+# PROCESSING REQUEST
+# ============================================================
+
+@dataclass(frozen=True)
+class ProcessingRequest:
+    """
+    A request for a subsystem to perform work.
+
+    This separates:
+
+        WHAT needs doing
+
+    from:
+
+        HOW the subsystem internally does it.
+    """
+
+    operation: str
+
+    input_data: Mapping[str, Any] = field(default_factory=dict)
+
+    priority: Priority = Priority.NORMAL
+
+    requester: str = "unknown"
+
+    correlation_id: Optional[str] = None
+
+
+# ============================================================
+# PROCESSING RESULT
+# ============================================================
+
+@dataclass(frozen=True)
+class ProcessingResult:
+    """
+    Standard result returned by a subsystem.
+
+    Successful operations should populate `data`.
+
+    Failed operations should populate `error`.
+
+    This allows orchestration code to handle failures without
+    depending on the internal implementation of the subsystem.
+    """
+
+    success: bool
+
+    data: Any = None
+
+    error: Optional[str] = None
+
+    source: str = "unknown"
+
+    timestamp: float = field(default_factory=time.time)
+
+    correlation_id: Optional[str] = None
+
+
+# ============================================================
+# VALIDATION HELPERS
+# ============================================================
+
+def clamp(value: float, minimum: float, maximum: float) -> float:
+    """
+    Generic numeric boundary helper.
+
+    Keeping this primitive here prevents multiple modules from
+    implementing slightly different versions of the same operation.
+    """
+
+    if minimum > maximum:
+        raise ValueError("minimum cannot be greater than maximum")
+
+    return max(minimum, min(maximum, value))
+
+
+def normalize_confidence(value: float) -> float:
+    """
+    Normalize confidence to the canonical [0, 1] range.
+    """
+
+    return clamp(float(value), 0.0, 1.0)
+
+
+# ============================================================
+# PUBLIC API
+# ============================================================
+
+__all__ = [
+    "CORE_TYPES_VERSION",
+    "EventType",
+    "Priority",
+    "ProcessingMode",
+    "SensorType",
+    "Event",
+    "SensorObservation",
+    "ResourceState",
+    "SystemState",
+    "ProcessingRequest",
+    "ProcessingResult",
+    "clamp",
+    "normalize_confidence",
+]

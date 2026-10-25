@@ -1,0 +1,639 @@
+Vera-Bishop/
+│
+├── README.md
+├── ROADMAP.md
+├── ARCHITECTURE.md
+├── PROJECT_STATUS.md
+├── CHANGELOG.md
+├── LICENSE
+│
+├── roadmap/
+│   ├── 001-210-script-order.md
+│   ├── master-roadmap.md
+│   ├── reconstruction-plan.md
+│   ├── integration-plan.md
+│   └── decisions/
+│
+├── source-history/
+│   └── VERA_ALL_SCRIPTS_ORDERED.txt
+│
+├── src/
+│   └── vera/
+│       ├── __init__.py
+│       │
+│       ├── core/
+│       │   ├── types.py
+│       │   ├── events.py
+│       │   ├── lifecycle.py
+│       │   ├── observability/
+│       │   ├── resources/
+│       │   ├── safety/
+│       │   ├── time/
+│       │   ├── world/
+│       │   ├── fusion/
+│       │   ├── perception/
+│       │   ├── cognition/
+│       │   ├── memory/
+│       │   ├── learning/
+│       │   ├── personality/
+│       │   ├── subconscious/
+│       │   ├── executive/
+│       │   ├── self_model/
+│       │   ├── action/
+│       │   ├── devices/
+│       │   └── ai/
+│       │
+│       └── tests/
+│
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   ├── regression/
+│   └── smoke/
+│
+├── docs/
+│   ├── architecture/
+│   ├── cognition/
+│   ├── memory/
+│   ├── learning/
+│   ├── safety/
+│   └── development/
+│
+└── audit/
+    ├── completed.md
+    ├── missing.md
+    ├── corrections.md
+    ├── integration-status.md
+    └── module-matrix.md
+
+
+Vera-Bishop/
+├── README.md
+├── ROADMAP.md
+├── ARCHITECTURE.md
+├── PROJECT_STATUS.md
+├── CHANGELOG.md
+│
+├── roadmap/
+│   ├── 001-210-script-order.txt
+│   ├── master-roadmap.md
+│   └── decisions/
+│
+├── source-history/
+│   └── VERA_ALL_SCRIPTS_ORDERED.txt
+│
+├── src/
+│   └── vera/
+│       └── core/
+│           ├── cognition/
+│           ├── memory/
+│           ├── learning/
+│           ├── personality/
+│           ├── subconscious/
+│           ├── executive/
+│           └── self_model/
+│
+├── tests/
+│
+├── docs/
+│
+└── audit/
+    ├── completed.md
+    ├── missing.md
+    ├── corrections.md
+    └── integration-status.md
+
+
+
+
+
+Vera-Bishop/
+├── README.md
+├── ROADMAP.md
+├── ARCHITECTURE.md
+├── CHANGELOG.md
+├── PROJECT_STATUS.md
+│
+├── roadmap/
+│   ├── 001-210-script-order.txt
+│   ├── master-roadmap.md
+│   ├── architecture/
+│   └── decisions/
+│
+├── src/
+│   └── vera/
+│       └── core/
+│           ├── cognition/
+│           ├── memory/
+│           ├── learning/
+│           ├── personality/
+│           ├── subconscious/
+│           ├── executive/
+│           ├── self_model/
+│           └── ...
+│
+├── scripts/
+│   ├── 001/
+│   ├── 002/
+│   ├── ...
+│   └── 210/
+│
+├── tests/
+├── docs/
+├── legacy/
+├── artifacts/
+└── audit/
+    ├── completed.md
+    ├── missing.md
+    ├── corrections.md
+    └── integration-status.md
+
+
+
+
+
+sensors/
+│
+├── camera/
+│   ├── camera_interface.py
+│   └── vision_provider.py
+│
+├── audio/
+│   ├── microphone_interface.py
+│   └── audio_provider.py
+│
+├── motion/
+│   └── accelerometer_interface.py
+│
+├── environment/
+│   ├── temperature_interface.py
+│   ├── pressure_interface.py
+│   ├── smoke_interface.py
+│   └── co_interface.py
+│
+├── location/
+│   └── gps_interface.py
+│
+└── future/
+    ├── touch_interface.py
+    ├── chemical_interface.py
+    └── other_sensor_interfaces.py
+
+
+
+
+
+
+                    THOUGHT LATTICE
+                         │
+          ┌──────────────┼──────────────┐
+          ↓              ↓              ↓
+      concepts       associations    hypotheses
+          │              │              │
+          └──────────────┼──────────────┘
+                         ↓
+                    ATTENTION
+                         ↓
+                  WORKING MEMORY
+                         ↓
+                    CONSCIOUS
+                    PROCESSING
+
+
+
+SUBCONSCIOUS PROCESSING
+          ↓
+ candidate thoughts
+          ↓
+ relevance filter
+          ↓
+ confidence filter
+          ↓
+ attention gate
+          ↓
+ conscious consideration
+
+
+
+CognitiveState
+│
+├── timestamp
+├── current input
+├── active perception
+├── attention targets
+├── working-memory references
+├── emotional state
+├── personality modulation
+├── current goals
+├── active thoughts
+├── pending decisions
+├── confidence
+├── uncertainty
+├── cognitive load
+├── resource state
+└── processing phase
+
+
+
+
+
+
+
+
+
+
+
+
+VERA BISHOP
+│
+├── 01. Foundation / Core Runtime
+│   ├── configuration
+│   ├── logging
+│   ├── error handling
+│   └── lifecycle
+│
+├── 02. Input / Normalization
+│   ├── text input
+│   ├── tokenization
+│   └── normalization
+│
+├── 03. Personality
+│   ├── mood
+│   ├── valence / energy
+│   ├── Plutchik emotion layer
+│   ├── OCEAN traits
+│   ├── affection
+│   └── bounded working memory
+│
+├── 04. Memory
+│   ├── short-term / working context
+│   ├── episodic memory
+│   ├── semantic knowledge
+│   ├── memory retrieval
+│   └── consolidation
+│
+├── 05. Cognition
+│   ├── perception
+│   ├── attention
+│   ├── thought formation
+│   ├── reasoning
+│   ├── decision making
+│   └── thought lattice
+│
+├── 06. Subconscious / Background Processing
+│   ├── background associations
+│   ├── pattern detection
+│   ├── memory consolidation
+│   └── candidate-thought generation
+│
+├── 07. Language / Expression
+│   ├── response planning
+│   ├── Irish voice
+│   ├── dialogue generation
+│   └── output filtering
+│
+├── 08. Perception
+│   ├── vision
+│   ├── audio
+│   ├── touch
+│   ├── motion
+│   ├── environmental sensors
+│   └── location
+│
+├── 09. Action / Agency
+│   ├── tool selection
+│   ├── task execution
+│   ├── planning
+│   └── verification
+│
+└── 10. Hardware / Adaptive Runtime
+    ├── resource monitoring
+    ├── thermal monitoring
+    ├── workload throttling
+    ├── device capabilities
+    └── future hardware abstraction
+
+vera/
+└── docs/
+    ├── ARCHITECTURE.md
+    ├── MODULE_REGISTRY.md
+    ├── DEPENDENCY_GRAPH.md
+    ├── DATA_FLOW.md
+    ├── EVENT_REGISTRY.md
+    ├── STATE_REGISTRY.md
+    ├── COGNITIVE_MODEL.md
+    ├── MEMORY_MODEL.md
+    ├── SENSOR_MODEL.md
+    ├── RESOURCE_MODEL.md
+    ├── SECURITY_MODEL.md
+    └── CHANGELOG.md
+
+
+
+
+
+
+
+
+
+
+VERA BISHOP
+│
+├── 01 FOUNDATION
+│   ├── configuration
+│   ├── constants
+│   ├── logging
+│   ├── errors
+│   └── lifecycle
+│
+├── 02 CORE RUNTIME
+│   ├── scheduler
+│   ├── event loop
+│   ├── task manager
+│   └── resource governor
+│
+├── 03 PERCEPTION
+│   ├── text
+│   ├── vision
+│   ├── audio
+│   ├── touch
+│   ├── motion
+│   ├── temperature
+│   ├── location
+│   └── future sensors
+│
+├── 04 COGNITION
+│   ├── attention
+│   ├── working memory
+│   ├── thought lattice
+│   ├── reasoning
+│   ├── planning
+│   ├── association
+│   └── decision making
+│
+├── 05 MEMORY
+│   ├── episodic
+│   ├── semantic
+│   ├── procedural
+│   ├── associative
+│   ├── autobiographical
+│   └── consolidation
+│
+├── 06 AFFECT / PERSONALITY
+│   ├── valence / arousal
+│   ├── discrete emotion
+│   ├── OCEAN
+│   ├── personality state
+│   ├── social interpretation
+│   └── expression
+│
+├── 07 LEARNING
+│   ├── observation
+│   ├── feedback
+│   ├── adaptation
+│   ├── skill acquisition
+│   ├── knowledge consolidation
+│   └── plasticity governor
+│
+├── 08 LANGUAGE
+│   ├── comprehension
+│   ├── dialogue state
+│   ├── generation
+│   ├── Irish voice/persona
+│   └── communication policy
+│
+├── 09 ACTION
+│   ├── speech
+│   ├── UI
+│   ├── device control
+│   ├── automation
+│   └── external interfaces
+│
+├── 10 WORLD MODEL
+│   ├── environment
+│   ├── people/entities
+│   ├── spatial state
+│   ├── temporal state
+│   └── situational context
+│
+├── 11 SAFETY / GOVERNANCE
+│   ├── permissions
+│   ├── capability boundaries
+│   ├── resource limits
+│   ├── sensor privacy
+│   ├── failure containment
+│   └── emergency shutdown
+│
+└── 12 ORCHESTRATION
+    ├── perception → cognition
+    ├── cognition → memory
+    ├── cognition → action
+    ├── learning → model updates
+    └── complete Vera runtime
+
+
+
+
+
+hardware/
+├── sensors/
+│   ├── temperature.py
+│   ├── accelerometer.py
+│   ├── microphone.py
+│   ├── camera.py
+│   ├── gps.py
+│   ├── touch.py
+│   └── environmental.py
+│
+└── telemetry/
+    ├── cpu.py
+    ├── memory.py
+    ├── gpu.py
+    ├── thermal.py
+    └── power.py
+
+
+
+
+
+
+
+
+
+
+Vera/
+│
+├── core/
+│   ├── kernel.py
+│   ├── lifecycle.py
+│   ├── configuration.py
+│   └── exceptions.py
+│
+├── cognition/
+│   ├── attention/
+│   ├── reasoning/
+│   ├── thought_lattice/
+│   ├── subconscious/
+│   └── decision/
+│
+├── memory/
+│   ├── working_memory.py
+│   ├── episodic_memory.py
+│   ├── semantic_memory.py
+│   ├── procedural_memory.py
+│   └── consolidation.py
+│
+├── personality/
+│   ├── personality.py
+│   ├── emotion.py
+│   ├── traits.py
+│   └── behavior.py
+│
+├── perception/
+│   ├── vision/
+│   ├── hearing/
+│   ├── touch/
+│   ├── location/
+│   └── environment/
+│
+├── language/
+│   ├── input.py
+│   ├── interpretation.py
+│   ├── response.py
+│   └── voice.py
+│
+├── learning/
+│   ├── learner.py
+│   ├── knowledge.py
+│   ├── adaptation.py
+│   └── evaluation.py
+│
+├── hardware/
+│   ├── sensors/
+│   ├── audio/
+│   ├── camera/
+│   ├── thermal/
+│   └── telemetry/
+│
+├── simulation/
+│   ├── thought_lattice/
+│   ├── cognitive_models/
+│   └── sandbox/
+│
+├── safety/
+│   ├── resource_limits.py
+│   ├── thermal_monitor.py
+│   ├── watchdog.py
+│   └── emergency_shutdown.py
+│
+└── tests/
+
+
+
+
+
+
+
+
+
+
+VeraError
+│
+├── ConfigurationError
+│
+├── DataContractError
+│   ├── SerializationError
+│   └── DeserializationError
+│
+├── StateError
+│   └── InvalidStateTransitionError
+│
+├── ResourceError
+│   ├── ResourceUnavailableError
+│   └── ResourceConflictError
+│
+├── SubsystemError
+│   ├── InitializationError
+│   ├── ShutdownError
+│   └── HardwareError
+│       ├── DeviceUnavailableError
+│       ├── DeviceCommunicationError
+│       └── SensorError
+│           ├── SensorUnavailableError
+│           └── SensorDataError
+│
+├── MemorySystemError
+│   ├── MemoryIntegrityError
+│   └── MemoryCapacityError
+│
+├── CognitiveProcessingError
+│   ├── ProcessingLimitError
+│   └── CognitiveStateError
+│
+└── SafetyError
+    ├── SafetyLimitExceededError
+    └── EmergencyShutdownError
+
+
+
+
+
+
+
+Configuration
+│
+├── system
+│   ├── name
+│   ├── version
+│   ├── environment
+│   └── debug
+│
+├── paths
+│   ├── root
+│   ├── data
+│   ├── logs
+│   ├── cache
+│   └── backups
+│
+├── memory
+│   ├── working-memory capacity
+│   ├── persistence
+│   └── retention settings
+│
+├── personality
+│   ├── personality enabled
+│   ├── voice
+│   └── trait configuration
+│
+├── perception
+│   ├── camera
+│   ├── microphone
+│   ├── location
+│   └── sensors
+│
+├── cognition
+│   ├── workload tier
+│   ├── background processing
+│   └── reasoning limits
+│
+├── hardware
+│   ├── CPU
+│   ├── GPU
+│   ├── RAM
+│   └── thermal monitoring
+│
+├── safety
+│   ├── resource limits
+│   ├── thermal protection
+│   └── emergency degradation
+│
+└── logging
+    ├── level
+    ├── file logging
+    └── console logging
+
+
+
+smoke detector ────────┐
+                        ├── Perception → cognition/safety
+CO detector ────────────┘

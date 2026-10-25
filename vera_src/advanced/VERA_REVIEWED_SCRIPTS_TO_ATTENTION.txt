@@ -1,0 +1,1232 @@
+========================================================================================
+FILE 01: vera/core/types.py
+========================================================================================
+"""Vera Bishop — shared domain contracts.
+
+This module defines WHAT data means. It does not implement cognition,
+memory storage, personality, perception, hardware access, or action.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Mapping, Optional, Tuple
+
+SCHEMA_VERSION = 1
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Modality(str, Enum):
+    TEXT = "text"
+    IMAGE = "image"
+    AUDIO = "audio"
+    VIDEO = "video"
+    SENSOR = "sensor"
+    TOUCH = "touch"
+    LOCATION = "location"
+    ENVIRONMENT = "environment"
+
+
+class SignalKind(str, Enum):
+    INPUT = "input"
+    OUTPUT = "output"
+    STATE = "state"
+    EVENT = "event"
+
+
+class MemoryKind(str, Enum):
+    WORKING = "working"
+    EPISODIC = "episodic"
+    SEMANTIC = "semantic"
+    PROCEDURAL = "procedural"
+    SELF = "self"
+    ASSOCIATIVE = "associative"
+
+
+class Priority(str, Enum):
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+@dataclass(frozen=True)
+class Timestamp:
+    value: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self) -> None:
+        if self.value.tzinfo is None or self.value.utcoffset() is None:
+            raise ValueError("Timestamp must be timezone-aware.")
+
+    def iso(self) -> str:
+        return self.value.astimezone(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class Confidence:
+    value: float
+    source: str = "unknown"
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.value <= 1.0:
+            raise ValueError("Confidence must be between 0.0 and 1.0.")
+
+
+@dataclass(frozen=True)
+class SensorReading:
+    sensor_id: str
+    modality: Modality
+    value: Any
+    unit: Optional[str] = None
+    timestamp: Timestamp = field(default_factory=Timestamp)
+    confidence: Confidence = field(default_factory=lambda: Confidence(1.0, "device"))
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class InputSignal:
+    signal_id: str
+    modality: Modality
+    kind: SignalKind
+    payload: Any
+    timestamp: Timestamp = field(default_factory=Timestamp)
+    priority: Priority = Priority.NORMAL
+    confidence: Confidence = field(default_factory=lambda: Confidence(1.0, "system"))
+    source: str = "unknown"
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CognitiveBudget:
+    max_active_items: int = 7
+    max_parallel_tasks: int = 4
+    max_context_tokens: int = 4096
+    max_sensor_events_per_cycle: int = 32
+    max_reasoning_depth: int = 8
+
+    def __post_init__(self) -> None:
+        for name, value in self.__dict__.items():
+            if value <= 0:
+                raise ValueError(f"{name} must be positive.")
+
+
+@dataclass(frozen=True)
+class CognitiveState:
+    attention_items: Tuple[str, ...] = ()
+    active_tasks: Tuple[str, ...] = ()
+    workload: float = 0.0
+    budget: CognitiveBudget = field(default_factory=CognitiveBudget)
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.workload <= 1.0:
+            raise ValueError("workload must be between 0.0 and 1.0.")
+        if len(self.attention_items) > self.budget.max_active_items:
+            raise ValueError("attention_items exceeds active-item budget.")
+        if len(self.active_tasks) > self.budget.max_parallel_tasks:
+            raise ValueError("active_tasks exceeds parallel-task budget.")
+
+
+@dataclass(frozen=True)
+class MemoryReference:
+    memory_id: str
+    kind: MemoryKind
+    relevance: float = 0.0
+    confidence: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.relevance <= 1.0:
+            raise ValueError("relevance must be between 0.0 and 1.0.")
+        if not 0.0 <= self.confidence <= 1.0:
+            raise ValueError("confidence must be between 0.0 and 1.0.")
+
+
+@dataclass(frozen=True)
+class ThoughtCandidate:
+    thought_id: str
+    content: str
+    source_signals: Tuple[str, ...] = ()
+    memory_refs: Tuple[MemoryReference, ...] = ()
+    priority: Priority = Priority.NORMAL
+    confidence: Confidence = field(default_factory=lambda: Confidence(0.5, "inference"))
+    created_at: Timestamp = field(default_factory=Timestamp)
+
+    def __post_init__(self) -> None:
+        if not self.content.strip():
+            raise ValueError("ThoughtCandidate.content cannot be empty.")
+
+
+@dataclass(frozen=True)
+class ActionRequest:
+    action_id: str
+    name: str
+    arguments: Mapping[str, Any] = field(default_factory=dict)
+    priority: Priority = Priority.NORMAL
+    requires_confirmation: bool = True
+
+
+@dataclass(frozen=True)
+class SafetyDecision:
+    allowed: bool
+    reason: str
+    priority: Priority = Priority.NORMAL
+
+
+@dataclass(frozen=True)
+class EventEnvelope:
+    event_id: str
+    kind: str
+    payload: Any
+    timestamp: Timestamp = field(default_factory=Timestamp)
+    source: str = "unknown"
+    schema_version: int = SCHEMA_VERSION
+    correlation_id: Optional[str] = None
+
+
+========================================================================================
+FILE 02: vera/core/events.py
+========================================================================================
+"""Vera event envelope and synchronous event bus."""
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import replace
+from typing import DefaultDict, List
+
+from .types import EventEnvelope, SCHEMA_VERSION, Timestamp
+
+EventHandler = Callable[[EventEnvelope], None]
+
+
+class EventBusError(RuntimeError):
+    pass
+
+
+class EventBus:
+    def __init__(self) -> None:
+        self._subscribers: DefaultDict[str, List[EventHandler]] = defaultdict(list)
+
+    def subscribe(self, kind: str, handler: EventHandler) -> None:
+        if not kind.strip():
+            raise ValueError("Event kind cannot be empty.")
+        if not callable(handler):
+            raise TypeError("handler must be callable.")
+        if handler not in self._subscribers[kind]:
+            self._subscribers[kind].append(handler)
+
+    def unsubscribe(self, kind: str, handler: EventHandler) -> bool:
+        handlers = self._subscribers.get(kind)
+        if not handlers or handler not in handlers:
+            return False
+        handlers.remove(handler)
+        if not handlers:
+            self._subscribers.pop(kind, None)
+        return True
+
+    def publish(self, event: EventEnvelope) -> int:
+        if not isinstance(event, EventEnvelope):
+            raise TypeError("publish() requires EventEnvelope.")
+        delivered = 0
+        for handler in tuple(self._subscribers.get(event.kind, ())):
+            try:
+                handler(event)
+            except Exception as exc:
+                raise EventBusError(
+                    f"Handler failed for event {event.kind!r}: {handler!r}"
+                ) from exc
+            delivered += 1
+        return delivered
+
+    def emit(
+        self,
+        kind: str,
+        payload,
+        *,
+        source: str = "unknown",
+        correlation_id: str | None = None,
+    ) -> EventEnvelope:
+        event = EventEnvelope(
+            event_id=__import__("uuid").uuid4().hex,
+            kind=kind,
+            payload=payload,
+            timestamp=Timestamp(),
+            source=source,
+            schema_version=SCHEMA_VERSION,
+            correlation_id=correlation_id,
+        )
+        self.publish(event)
+        return event
+
+    def subscriber_count(self, kind: str | None = None) -> int:
+        if kind is not None:
+            return len(self._subscribers.get(kind, ()))
+        return sum(len(v) for v in self._subscribers.values())
+
+    def kinds(self) -> tuple[str, ...]:
+        return tuple(sorted(self._subscribers))
+
+
+class EventRecorder:
+    """Small append-only in-memory recorder useful for tests/replay."""
+
+    def __init__(self) -> None:
+        self.events: list[EventEnvelope] = []
+
+    def handler(self, event: EventEnvelope) -> None:
+        self.events.append(event)
+
+    def snapshot(self) -> tuple[EventEnvelope, ...]:
+        return tuple(self.events)
+
+    def clear(self) -> None:
+        self.events.clear()
+
+
+========================================================================================
+FILE 03: vera/core/errors.py
+========================================================================================
+"""Canonical Vera error taxonomy."""
+from __future__ import annotations
+from typing import Any, Mapping
+
+
+class ErrorCode:
+    UNKNOWN = "VERA-0000"
+    CONFIGURATION = "VERA-1000"
+    DEPENDENCY = "VERA-1100"
+    RUNTIME = "VERA-2000"
+    MEMORY = "VERA-3000"
+    COGNITION = "VERA-4000"
+    PERCEPTION = "VERA-5000"
+    HARDWARE = "VERA-6000"
+    NETWORK = "VERA-7000"
+    SECURITY = "VERA-8000"
+    PLUGIN = "VERA-9000"
+
+
+class VeraError(Exception):
+    code = ErrorCode.UNKNOWN
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        context: Mapping[str, Any] | None = None,
+        cause: BaseException | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = str(message)
+        self.context = dict(context or {})
+        self.cause = cause
+
+    def to_dict(self) -> dict[str, Any]:
+        result = {
+            "type": type(self).__name__,
+            "code": self.code,
+            "message": self.message,
+            "context": dict(self.context),
+        }
+        if self.cause is not None:
+            result["cause"] = {
+                "type": type(self.cause).__name__,
+                "message": str(self.cause),
+            }
+        return result
+
+    def __str__(self) -> str:
+        return f"[{self.code}] {self.message}"
+
+
+class ConfigurationError(VeraError):
+    code = ErrorCode.CONFIGURATION
+
+
+class DependencyError(VeraError):
+    code = ErrorCode.DEPENDENCY
+
+
+class RuntimeErrorBase(VeraError):
+    code = ErrorCode.RUNTIME
+
+
+class InitializationError(RuntimeErrorBase):
+    pass
+
+
+class ShutdownError(RuntimeErrorBase):
+    pass
+
+
+class StateError(RuntimeErrorBase):
+    pass
+
+
+class MemoryErrorBase(VeraError):
+    code = ErrorCode.MEMORY
+
+
+class MemoryIntegrityError(MemoryErrorBase):
+    pass
+
+
+class MemoryCapacityError(MemoryErrorBase):
+    pass
+
+
+class CognitionError(VeraError):
+    code = ErrorCode.COGNITION
+
+
+class ReasoningError(CognitionError):
+    pass
+
+
+class ProcessingError(CognitionError):
+    pass
+
+
+class PerceptionError(VeraError):
+    code = ErrorCode.PERCEPTION
+
+
+class SensorError(PerceptionError):
+    pass
+
+
+class SensorUnavailableError(SensorError):
+    pass
+
+
+class HardwareError(VeraError):
+    code = ErrorCode.HARDWARE
+
+
+class DeviceUnavailableError(HardwareError):
+    pass
+
+
+class ThermalError(HardwareError):
+    pass
+
+
+class SafetyError(VeraError):
+    code = ErrorCode.SECURITY
+
+
+class PluginError(VeraError):
+    code = ErrorCode.PLUGIN
+
+
+========================================================================================
+FILE 04: vera/core/clock.py
+========================================================================================
+"""Deterministic time abstraction for Vera."""
+from __future__ import annotations
+from dataclasses import dataclass
+import time
+
+
+class Clock:
+    def now(self) -> float:
+        return time.time()
+
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+
+@dataclass
+class FakeClock(Clock):
+    wall_time: float = 0.0
+    monotonic_time: float = 0.0
+
+    def now(self) -> float:
+        return self.wall_time
+
+    def monotonic(self) -> float:
+        return self.monotonic_time
+
+    def advance(self, seconds: float) -> None:
+        if seconds < 0:
+            raise ValueError("Cannot move fake clock backward.")
+        self.wall_time += seconds
+        self.monotonic_time += seconds
+
+
+========================================================================================
+FILE 05: vera/core/ids.py
+========================================================================================
+"""Stable identifier helpers."""
+from __future__ import annotations
+import uuid
+
+
+def new_id(prefix: str) -> str:
+    prefix = str(prefix).strip()
+    if not prefix:
+        raise ValueError("prefix cannot be empty")
+    return f"{prefix}-{uuid.uuid4().hex}"
+
+
+def is_id(value: object, prefix: str | None = None) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if prefix is not None and not value.startswith(f"{prefix}-"):
+        return False
+    return True
+
+
+========================================================================================
+FILE 06: vera/core/contracts.py
+========================================================================================
+"""Lightweight module contracts.
+
+Contracts describe integration boundaries without importing concrete
+implementations. Concrete modules should depend downward on contracts.
+"""
+from __future__ import annotations
+from abc import ABC, abstractmethod
+from typing import Any, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class EventPublisher(Protocol):
+    def publish(self, event: Any) -> int: ...
+
+
+@runtime_checkable
+class EventSubscriber(Protocol):
+    def subscribe(self, kind: str, handler: Any) -> None: ...
+
+
+@runtime_checkable
+class MemoryReader(Protocol):
+    def search(self, query: str, limit: int = 5) -> list[Any]: ...
+
+
+@runtime_checkable
+class MemoryWriter(Protocol):
+    def add(self, item: Any) -> Any: ...
+
+
+class Module(ABC):
+    """Minimal lifecycle contract for pluggable subsystems."""
+
+    name: str = "unnamed"
+
+    @abstractmethod
+    def start(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def stop(self) -> None:
+        raise NotImplementedError
+
+
+========================================================================================
+FILE 07: vera/diagnostics/logging.py
+========================================================================================
+"""Structured logging facade for Vera."""
+from __future__ import annotations
+import json
+import logging
+from typing import Any, Mapping
+
+
+class VeraLogger:
+    def __init__(self, name: str = "vera", level: int = logging.INFO) -> None:
+        self._logger = logging.getLogger(name)
+        if not self._logger.handlers:
+            handler = logging.StreamHandler()
+            handler.setFormatter(logging.Formatter(
+                "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+            ))
+            self._logger.addHandler(handler)
+        self._logger.setLevel(level)
+        self._logger.propagate = False
+
+    def log(
+        self,
+        level: int,
+        event: str,
+        message: str,
+        *,
+        context: Mapping[str, Any] | None = None,
+    ) -> None:
+        payload = {"event": event, "message": message}
+        if context:
+            payload["context"] = dict(context)
+        self._logger.log(level, json.dumps(payload, default=str))
+
+    def debug(self, event: str, message: str, **context: Any) -> None:
+        self.log(logging.DEBUG, event, message, context=context or None)
+
+    def info(self, event: str, message: str, **context: Any) -> None:
+        self.log(logging.INFO, event, message, context=context or None)
+
+    def warning(self, event: str, message: str, **context: Any) -> None:
+        self.log(logging.WARNING, event, message, context=context or None)
+
+    def error(self, event: str, message: str, **context: Any) -> None:
+        self.log(logging.ERROR, event, message, context=context or None)
+
+
+========================================================================================
+FILE 08: vera/diagnostics/metrics.py
+========================================================================================
+"""Small dependency-free metrics collector."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from statistics import mean
+from time import time
+from typing import Dict, List
+
+
+@dataclass
+class MetricSample:
+    name: str
+    value: float
+    timestamp: float = field(default_factory=time)
+
+
+class Metrics:
+    def __init__(self) -> None:
+        self._samples: Dict[str, List[MetricSample]] = {}
+
+    def observe(self, name: str, value: float) -> MetricSample:
+        sample = MetricSample(name=name, value=float(value))
+        self._samples.setdefault(name, []).append(sample)
+        return sample
+
+    def latest(self, name: str) -> MetricSample | None:
+        samples = self._samples.get(name)
+        return samples[-1] if samples else None
+
+    def mean(self, name: str) -> float | None:
+        samples = self._samples.get(name, [])
+        return mean(s.value for s in samples) if samples else None
+
+    def snapshot(self) -> dict[str, float | None]:
+        return {name: self.mean(name) for name in self._samples}
+
+
+========================================================================================
+FILE 09: vera/platform/capabilities.py
+========================================================================================
+"""Capability discovery model.
+
+Discovery reports what a platform exposes; it does not grant permission.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import Dict
+
+
+@dataclass(frozen=True)
+class Capability:
+    name: str
+    available: bool
+    details: dict[str, object] = field(default_factory=dict)
+
+
+class CapabilityRegistry:
+    def __init__(self) -> None:
+        self._items: Dict[str, Capability] = {}
+
+    def set(self, name: str, available: bool, **details: object) -> Capability:
+        cap = Capability(name=name, available=bool(available), details=dict(details))
+        self._items[name] = cap
+        return cap
+
+    def get(self, name: str) -> Capability | None:
+        return self._items.get(name)
+
+    def available(self, name: str) -> bool:
+        item = self.get(name)
+        return bool(item and item.available)
+
+    def snapshot(self) -> dict[str, Capability]:
+        return dict(self._items)
+
+
+========================================================================================
+FILE 10: vera/platform/resources.py
+========================================================================================
+"""Runtime resource observation and policy-neutral state."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from time import time
+
+
+@dataclass
+class ResourceState:
+    cpu_fraction: float | None = None
+    memory_fraction: float | None = None
+    gpu_fraction: float | None = None
+    queue_depth: int = 0
+    timestamp: float = field(default_factory=time)
+
+    def __post_init__(self) -> None:
+        for name in ("cpu_fraction", "memory_fraction", "gpu_fraction"):
+            value = getattr(self, name)
+            if value is not None:
+                setattr(self, name, max(0.0, min(1.0, float(value))))
+        self.queue_depth = max(0, int(self.queue_depth))
+
+
+========================================================================================
+FILE 11: vera/platform/thermal.py
+========================================================================================
+"""Thermal observation and policy hints.
+
+This module observes/normalizes temperatures. It does not manipulate
+hardware clocks, voltage, or firmware.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ThermalThresholds:
+    warning_c: float = 75.0
+    critical_c: float = 85.0
+
+    def __post_init__(self) -> None:
+        if self.critical_c <= self.warning_c:
+            raise ValueError("critical_c must exceed warning_c")
+
+
+@dataclass(frozen=True)
+class ThermalState:
+    temperature_c: float
+    warning: bool
+    critical: bool
+
+
+class ThermalMonitor:
+    def __init__(self, thresholds: ThermalThresholds | None = None) -> None:
+        self.thresholds = thresholds or ThermalThresholds()
+
+    def observe(self, temperature_c: float) -> ThermalState:
+        temp = float(temperature_c)
+        return ThermalState(
+            temperature_c=temp,
+            warning=temp >= self.thresholds.warning_c,
+            critical=temp >= self.thresholds.critical_c,
+        )
+
+
+========================================================================================
+FILE 12: vera/adapters/text/input.py
+========================================================================================
+"""Text input adapter.
+
+The adapter transports text. Interpretation belongs to perception/text.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Any
+from vera.core.ids import new_id
+from vera.core.types import InputSignal, Modality, Priority, SignalKind
+
+
+@dataclass
+class TextInputAdapter:
+    source: str = "text"
+
+    def make_signal(
+        self,
+        text: str,
+        *,
+        priority: Priority = Priority.NORMAL,
+        metadata: dict[str, Any] | None = None,
+    ) -> InputSignal:
+        if not isinstance(text, str):
+            raise TypeError("text must be str")
+        if not text.strip():
+            raise ValueError("text input cannot be empty")
+        return InputSignal(
+            signal_id=new_id("signal"),
+            modality=Modality.TEXT,
+            kind=SignalKind.INPUT,
+            payload=text,
+            priority=priority,
+            source=self.source,
+            metadata=metadata or {},
+        )
+
+
+========================================================================================
+FILE 13: vera/perception/text/normalize.py
+========================================================================================
+"""Deterministic text normalization."""
+from __future__ import annotations
+import re
+
+
+class TextNormalizer:
+    def normalize(self, text: str) -> str:
+        if not isinstance(text, str):
+            raise TypeError("text must be str")
+        text = text.replace("\u2018", "'").replace("\u2019", "'")
+        text = text.replace("\u201c", '"').replace("\u201d", '"')
+        text = re.sub(r"\s+", " ", text.strip())
+        return text
+
+    def tokens(self, text: str) -> list[str]:
+        normalized = self.normalize(text).lower()
+        return re.findall(r"[\w']+|[^\w\s]", normalized, flags=re.UNICODE)
+
+
+========================================================================================
+FILE 14: vera/perception/text/features.py
+========================================================================================
+"""Lightweight text features.
+
+These features are deliberately deterministic and are not a replacement
+for a semantic model.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+from .normalize import TextNormalizer
+
+
+@dataclass(frozen=True)
+class TextFeatures:
+    token_count: int
+    question: bool
+    exclamation: bool
+    tokens: tuple[str, ...]
+
+
+class TextFeatureExtractor:
+    def __init__(self, normalizer: TextNormalizer | None = None) -> None:
+        self.normalizer = normalizer or TextNormalizer()
+
+    def extract(self, text: str) -> TextFeatures:
+        normalized = self.normalizer.normalize(text)
+        tokens = tuple(self.normalizer.tokens(normalized))
+        return TextFeatures(
+            token_count=len([t for t in tokens if t.strip()]),
+            question="?" in normalized,
+            exclamation="!" in normalized,
+            tokens=tokens,
+        )
+
+
+========================================================================================
+FILE 15: vera/memory/working/core.py
+========================================================================================
+"""Bounded working memory.
+
+Temporary active context only. Long-term memory belongs elsewhere.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from time import time
+
+
+@dataclass
+class WorkingMemoryItem:
+    key: str
+    content: object
+    salience: float = 1.0
+    relevance: float = 0.5
+    created_at: float = field(default_factory=time)
+    last_seen_at: float = field(default_factory=time)
+
+    def score(self, now: float | None = None) -> float:
+        now = time() if now is None else now
+        age = max(0.0, now - self.last_seen_at)
+        recency = 1.0 / (1.0 + age / 60.0)
+        return (
+            max(0.0, min(1.0, self.salience))
+            * (0.5 + max(0.0, min(1.0, self.relevance)))
+            * recency
+        )
+
+
+class BoundedWorkingMemory:
+    def __init__(self, capacity: int = 7) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be >= 1")
+        self.capacity = int(capacity)
+        self._items: dict[str, WorkingMemoryItem] = {}
+
+    def note(
+        self,
+        key: str,
+        content: object,
+        *,
+        salience: float = 1.0,
+        relevance: float = 0.5,
+    ) -> WorkingMemoryItem:
+        if not key.strip():
+            raise ValueError("key cannot be empty")
+        existing = self._items.get(key)
+        if existing:
+            existing.content = content
+            existing.salience = max(existing.salience, float(salience))
+            existing.relevance = max(existing.relevance, float(relevance))
+            existing.last_seen_at = time()
+            return existing
+        item = WorkingMemoryItem(key, content, salience, relevance)
+        self._items[key] = item
+        self._trim()
+        return item
+
+    def _trim(self) -> None:
+        while len(self._items) > self.capacity:
+            victim = min(self._items.values(), key=lambda x: x.score())
+            self._items.pop(victim.key, None)
+
+    def items(self) -> list[WorkingMemoryItem]:
+        return list(self._items.values())
+
+    def get(self, key: str) -> WorkingMemoryItem | None:
+        return self._items.get(key)
+
+    def clear(self) -> None:
+        self._items.clear()
+
+
+========================================================================================
+FILE 16: vera/memory/provenance/core.py
+========================================================================================
+"""Evidence provenance primitives."""
+from __future__ import annotations
+from dataclasses import dataclass
+from vera.core.types import Confidence, Timestamp
+
+
+@dataclass(frozen=True)
+class Provenance:
+    source: str
+    origin_id: str | None = None
+    transformation: str | None = None
+    confidence: Confidence = Confidence(0.5, "unknown")
+    observed_at: Timestamp = Timestamp()
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "origin_id": self.origin_id,
+            "transformation": self.transformation,
+            "confidence": self.confidence.value,
+            "confidence_source": self.confidence.source,
+            "observed_at": self.observed_at.iso(),
+        }
+
+
+========================================================================================
+FILE 17: vera/memory/episodic/store.py
+========================================================================================
+"""Minimal episodic event store."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from time import time
+from typing import Any
+
+
+@dataclass
+class EpisodicRecord:
+    event_id: str
+    content: Any
+    source: str
+    timestamp: float = field(default_factory=time)
+    confidence: float = 1.0
+
+
+class EpisodicStore:
+    def __init__(self, max_records: int = 10000) -> None:
+        if max_records < 1:
+            raise ValueError("max_records must be >= 1")
+        self.max_records = max_records
+        self._records: list[EpisodicRecord] = []
+
+    def add(self, record: EpisodicRecord) -> None:
+        self._records.append(record)
+        if len(self._records) > self.max_records:
+            del self._records[: len(self._records) - self.max_records]
+
+    def recent(self, limit: int = 10) -> list[EpisodicRecord]:
+        return list(reversed(self._records[-max(0, int(limit)):]))
+
+
+========================================================================================
+FILE 18: vera/memory/semantic/store.py
+========================================================================================
+"""Minimal semantic concept store with confidence/provenance."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import Any
+from vera.memory.provenance.core import Provenance
+
+
+@dataclass
+class SemanticConcept:
+    key: str
+    value: Any
+    confidence: float = 0.5
+    provenance: list[Provenance] = field(default_factory=list)
+
+
+class SemanticStore:
+    def __init__(self) -> None:
+        self._items: dict[str, SemanticConcept] = {}
+
+    def upsert(self, concept: SemanticConcept) -> SemanticConcept:
+        if not concept.key.strip():
+            raise ValueError("concept key cannot be empty")
+        concept.confidence = max(0.0, min(1.0, float(concept.confidence)))
+        self._items[concept.key] = concept
+        return concept
+
+    def get(self, key: str) -> SemanticConcept | None:
+        return self._items.get(key)
+
+    def all(self) -> list[SemanticConcept]:
+        return list(self._items.values())
+
+
+========================================================================================
+FILE 19: vera/memory/retrieval/router.py
+========================================================================================
+"""Retrieval interface coordinating memory stores.
+
+The router ranks results but does not mutate memory.
+"""
+from __future__ import annotations
+import re
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    item: Any
+    score: float
+    source: str
+
+
+class RetrievalRouter:
+    def __init__(self, episodic=None, semantic=None) -> None:
+        self.episodic = episodic
+        self.semantic = semantic
+
+    def search(self, query: str, limit: int = 5) -> list[RetrievalResult]:
+        if not query.strip():
+            return []
+        tokens = set(re.findall(r"[\w']+", query.lower()))
+        results: list[RetrievalResult] = []
+        if self.semantic is not None:
+            for item in self.semantic.all():
+                text = f"{item.key} {item.value}".lower()
+                overlap = len(tokens.intersection(text.split()))
+                if overlap:
+                    results.append(RetrievalResult(item, min(1.0, overlap / max(1, len(tokens))), "semantic"))
+        results.sort(key=lambda r: r.score, reverse=True)
+        return results[: max(0, limit)]
+
+
+========================================================================================
+FILE 20: vera/cognition/thought_lattice/core.py
+========================================================================================
+"""Activation-bounded associative Thought Lattice.
+
+The lattice is a project architecture for relationships among concepts,
+observations, memories, questions and hypotheses. It is not a claim of
+consciousness and it is not Conway's Game of Life.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from time import time
+
+
+@dataclass
+class Node:
+    node_id: str
+    label: str
+    kind: str = "concept"
+    activation: float = 0.0
+    confidence: float = 0.5
+    salience: float = 0.5
+    metadata: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass
+class Edge:
+    source: str
+    target: str
+    relation: str = "association"
+    weight: float = 0.5
+
+
+class ThoughtLattice:
+    def __init__(self, max_nodes: int = 1000, decay_per_cycle: float = 0.05) -> None:
+        if max_nodes < 1:
+            raise ValueError("max_nodes must be >= 1")
+        self.max_nodes = max_nodes
+        self.decay_per_cycle = max(0.0, min(1.0, float(decay_per_cycle)))
+        self.nodes: dict[str, Node] = {}
+        self.edges: list[Edge] = []
+        self.cycle_count = 0
+        self.created_at = time()
+
+    def add_node(
+        self,
+        node_id: str,
+        label: str,
+        *,
+        kind: str = "concept",
+        activation: float = 0.0,
+        confidence: float = 0.5,
+        salience: float = 0.5,
+        metadata: dict[str, object] | None = None,
+    ) -> Node:
+        if node_id in self.nodes:
+            node = self.nodes[node_id]
+            node.activation = max(node.activation, float(activation))
+            node.salience = max(node.salience, float(salience))
+            node.confidence = max(node.confidence, float(confidence))
+            return node
+        if len(self.nodes) >= self.max_nodes:
+            self.decay()
+            self._evict_weakest()
+        node = Node(
+            node_id=node_id,
+            label=label,
+            kind=kind,
+            activation=max(0.0, min(1.0, float(activation))),
+            confidence=max(0.0, min(1.0, float(confidence))),
+            salience=max(0.0, min(1.0, float(salience))),
+            metadata=metadata or {},
+        )
+        self.nodes[node_id] = node
+        return node
+
+    def connect(self, source: str, target: str, *, relation: str = "association", weight: float = 0.5) -> Edge:
+        if source not in self.nodes or target not in self.nodes:
+            raise KeyError("Both source and target nodes must exist.")
+        edge = Edge(source, target, relation, max(0.0, min(1.0, float(weight))))
+        self.edges.append(edge)
+        return edge
+
+    def activate(self, node_id: str, amount: float = 0.2) -> float:
+        node = self.nodes[node_id]
+        node.activation = max(0.0, min(1.0, node.activation + amount))
+        return node.activation
+
+    def spread_once(self, threshold: float = 0.05) -> None:
+        additions: list[tuple[str, float]] = []
+        for edge in self.edges:
+            source = self.nodes.get(edge.source)
+            target = self.nodes.get(edge.target)
+            if source is None or target is None:
+                continue
+            amount = source.activation * edge.weight * 0.25
+            if amount >= threshold:
+                additions.append((target.node_id, amount))
+        for node_id, amount in additions:
+            self.activate(node_id, amount)
+        self.decay()
+        self.cycle_count += 1
+
+    def decay(self) -> None:
+        factor = 1.0 - self.decay_per_cycle
+        for node in self.nodes.values():
+            node.activation *= factor
+
+    def _evict_weakest(self) -> None:
+        if not self.nodes:
+            return
+        weakest = min(
+            self.nodes.values(),
+            key=lambda n: n.activation * (0.5 + n.salience) * (0.5 + n.confidence),
+        )
+        self.nodes.pop(weakest.node_id, None)
+        self.edges = [e for e in self.edges if e.source != weakest.node_id and e.target != weakest.node_id]
+
+    def active(self, limit: int = 5) -> list[Node]:
+        return sorted(
+            self.nodes.values(),
+            key=lambda n: n.activation * (0.5 + n.salience) * (0.5 + n.confidence),
+            reverse=True,
+        )[: max(0, limit)]
+
+
+========================================================================================
+FILE 21: vera/cognition/attention/core.py
+========================================================================================
+"""Bounded attention selection built on explicit candidates."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from time import time
+from typing import Iterable
+
+
+@dataclass
+class AttentionCandidate:
+    key: str
+    relevance: float = 0.5
+    salience: float = 0.5
+    novelty: float = 0.0
+    urgency: float = 0.0
+    persistence: float = 0.0
+    source: str = "unknown"
+    created_at: float = field(default_factory=time)
+
+    def score(self) -> float:
+        return max(0.0, min(
+            1.0,
+            0.25 * self.relevance
+            + 0.25 * self.salience
+            + 0.15 * self.novelty
+            + 0.25 * self.urgency
+            + 0.10 * self.persistence,
+        ))
+
+
+class AttentionController:
+    def __init__(self, capacity: int = 3) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be >= 1")
+        self.capacity = capacity
+        self.current: tuple[AttentionCandidate, ...] = ()
+
+    def select(self, candidates: Iterable[AttentionCandidate]) -> tuple[AttentionCandidate, ...]:
+        ranked = sorted(candidates, key=lambda c: c.score(), reverse=True)
+        self.current = tuple(ranked[: self.capacity])
+        return self.current
+
+    def primary(self) -> AttentionCandidate | None:
+        return self.current[0] if self.current else None
+
+
+========================================================================================
+FILE 22: vera/cognitive_state.py
+========================================================================================
+"""Compatibility facade for the reviewed cognitive-state contract.
+
+Canonical workload/attention state is represented by vera.core.types.CognitiveState.
+Dynamic attention selection belongs to vera.cognition.attention.core.
+"""
+from vera.core.types import CognitiveBudget, CognitiveState
+__all__ = ["CognitiveBudget", "CognitiveState"]
+
+
+========================================================================================
+FILE 23: vera/attention.py
+========================================================================================
+"""Compatibility facade.
+
+Canonical attention implementation:
+    vera.cognition.attention.core
+"""
+from vera.cognition.attention.core import AttentionCandidate, AttentionController
+__all__ = ["AttentionCandidate", "AttentionController"]
+
+

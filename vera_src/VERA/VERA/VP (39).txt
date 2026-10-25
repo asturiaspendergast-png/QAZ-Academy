@@ -1,0 +1,1783 @@
+"""
+Vera Bishop — core/cognition/hypotheses.py
+==========================================
+
+Version: 0.1.0
+Status: Cognitive foundation / contract-oriented implementation
+
+Hierarchy position:
+    068  core/cognition/__init__.py
+    069  core/cognition/attention.py
+    070  core/cognition/causal.py
+    071  core/cognition/cellular_memory.py
+    072  core/cognition/concepts.py
+    073  core/cognition/hypotheses.py        <-- this module
+    074  core/cognition/metacognition.py
+    075  core/cognition/planning.py
+    076  core/cognition/prediction.py
+    077  core/cognition/reasoning.py
+    078  core/cognition/thought_lattice_adapter.py
+    079  core/cognition/working_memory.py
+
+Purpose
+-------
+Maintain explicit, bounded, inspectable hypotheses.
+
+A hypothesis is a provisional explanation or prediction candidate derived
+from available concepts, observations, causal relationships, memories,
+or reasoning processes.
+
+This module does NOT determine truth.
+
+It provides a structured place for Vera to:
+
+    * propose explanations
+    * maintain competing hypotheses
+    * track supporting and opposing evidence
+    * track confidence separately from truth
+    * record uncertainty
+    * compare candidates
+    * retire stale hypotheses
+    * expose hypotheses to reasoning, prediction, planning, and metacognition
+
+Architectural principle
+-----------------------
+Observation is not fact.
+Correlation is not causation.
+Confidence is not truth.
+Prediction is not confirmation.
+
+The hypothesis layer therefore preserves uncertainty rather than
+prematurely collapsing it.
+
+Primary flow
+------------
+    observations
+         |
+         v
+    concepts / interpretation
+         |
+         v
+    hypothesis generation
+         |
+         +----> causal model
+         |
+         +----> memory
+         |
+         v
+    evidence evaluation
+         |
+         v
+    competing hypotheses
+         |
+         v
+    reasoning / prediction
+         |
+         v
+    metacognition
+         |
+         v
+    confirmation / revision / rejection
+
+Design goals
+------------
+1. Explicit hypothesis identity.
+2. Bounded storage.
+3. Competing explanations.
+4. Evidence provenance.
+5. Confidence and plausibility separation.
+6. Revision instead of destructive replacement.
+7. Contradiction tolerance.
+8. Temporal awareness.
+9. Deterministic behavior where practical.
+10. Dependency-light implementation.
+11. Serialization compatibility.
+12. Future compatibility with learned hypothesis generators.
+
+Non-responsibilities
+--------------------
+This module must NOT:
+
+    * access sensors directly
+    * control hardware
+    * execute actions
+    * mutate personality
+    * perform unrestricted self-modification
+    * claim consciousness
+    * treat confidence as certainty
+    * replace causal.py
+    * replace working_memory.py
+    * replace the Thought Lattice
+    * become the planning engine
+    * become the prediction engine
+
+The hypothesis layer is an intermediate cognitive substrate.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+import time
+import uuid
+from typing import Any, Iterable
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_HYPOTHESES = 1024
+DEFAULT_MAX_EVIDENCE = 32
+
+DEFAULT_CONFIDENCE = 0.5
+DEFAULT_PLAUSIBILITY = 0.5
+
+MIN_SCORE = 0.0
+MAX_SCORE = 1.0
+
+MIN_WEIGHT = -1.0
+MAX_WEIGHT = 1.0
+
+DEFAULT_LEARNING_RATE = 0.10
+DEFAULT_DECAY_RATE = 0.01
+
+DEFAULT_STALE_AFTER_SECONDS = 3600.0
+
+
+# ============================================================================
+# SECTION 2 — ENUMERATIONS
+# ============================================================================
+
+class HypothesisStatus(str, Enum):
+    """
+    Lifecycle state of a hypothesis.
+
+    PROPOSED:
+        Newly generated candidate.
+
+    ACTIVE:
+        Currently being considered.
+
+    SUPPORTED:
+        Current evidence favors the hypothesis.
+
+    DISPUTED:
+        Evidence contains meaningful conflict.
+
+    REJECTED:
+        Evidence currently weighs strongly against it.
+
+    CONFIRMED:
+        Strongly supported within the current model.
+
+        IMPORTANT:
+            CONFIRMED means operationally supported, not metaphysically
+            proven.
+
+    RETIRED:
+        No longer actively considered but retained for historical context.
+
+    UNKNOWN:
+        Insufficient information for meaningful classification.
+    """
+
+    PROPOSED = "proposed"
+    ACTIVE = "active"
+    SUPPORTED = "supported"
+    DISPUTED = "disputed"
+    REJECTED = "rejected"
+    CONFIRMED = "confirmed"
+    RETIRED = "retired"
+    UNKNOWN = "unknown"
+
+
+class EvidencePolarity(str, Enum):
+    """
+    Relationship between evidence and a hypothesis.
+    """
+
+    SUPPORTS = "supports"
+    OPPOSES = "opposes"
+    NEUTRAL = "neutral"
+
+
+class HypothesisType(str, Enum):
+    """
+    Broad category of hypothesis.
+
+    EXPLANATORY:
+        Attempts to explain an observed event or state.
+
+    PREDICTIVE:
+        Predicts a future or unobserved state.
+
+    CAUSAL:
+        Proposes a directional causal mechanism.
+
+    ASSOCIATIVE:
+        Proposes a meaningful relationship without claiming causation.
+
+    DIAGNOSTIC:
+        Attempts to identify an underlying state from observations.
+
+    PLANNING:
+        Represents an assumption relevant to a possible plan.
+
+    META:
+        Hypothesis concerning Vera's own cognitive processing.
+
+    UNKNOWN:
+        Unclassified.
+    """
+
+    EXPLANATORY = "explanatory"
+    PREDICTIVE = "predictive"
+    CAUSAL = "causal"
+    ASSOCIATIVE = "associative"
+    DIAGNOSTIC = "diagnostic"
+    PLANNING = "planning"
+    META = "meta"
+    UNKNOWN = "unknown"
+
+
+class TemporalScope(str, Enum):
+    """
+    Temporal scope of a hypothesis.
+    """
+
+    PAST = "past"
+    PRESENT = "present"
+    FUTURE = "future"
+    TIMELESS = "timeless"
+    UNKNOWN = "unknown"
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Clamp a numeric value to a safe finite range."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        value = minimum
+
+    if not math.isfinite(value):
+        value = minimum
+
+    return max(minimum, min(maximum, value))
+
+
+def _safe_timestamp(value: Any) -> float:
+    """
+    Convert an arbitrary timestamp into a finite timestamp.
+
+    Invalid values fall back to the current time.
+    """
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return time.time()
+
+    if not math.isfinite(result):
+        return time.time()
+
+    return result
+
+
+def _normalize_text(value: Any) -> str:
+    """Normalize identifiers and textual hypothesis statements."""
+    return str(value).strip()
+
+
+def _new_id() -> str:
+    """Generate a stable unique hypothesis identifier."""
+    return f"hyp-{uuid.uuid4().hex}"
+
+
+# ============================================================================
+# SECTION 4 — HYPOTHESIS EVIDENCE
+# ============================================================================
+
+@dataclass(frozen=True)
+class HypothesisEvidence:
+    """
+    One bounded piece of evidence concerning a hypothesis.
+
+    Evidence may originate from:
+
+        observation
+        memory
+        causal reasoning
+        prediction error
+        user input
+        experiment
+        simulation
+        another hypothesis
+        internal diagnostic process
+
+    This object records provenance.
+
+    It does not independently establish truth.
+    """
+
+    source: str
+
+    polarity: EvidencePolarity = EvidencePolarity.SUPPORTS
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    weight: float = 1.0
+
+    observation_id: str | None = None
+
+    description: str | None = None
+
+    timestamp: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "source",
+            _normalize_text(self.source),
+        )
+
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_SCORE,
+                MAX_SCORE,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "weight",
+            _clamp(
+                self.weight,
+                0.0,
+                1.0,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "timestamp",
+            _safe_timestamp(self.timestamp),
+        )
+
+
+# ============================================================================
+# SECTION 5 — HYPOTHESIS
+# ============================================================================
+
+@dataclass
+class Hypothesis:
+    """
+    A provisional cognitive proposition.
+
+    statement
+    ---------
+    Human-readable or machine-readable proposition.
+
+    confidence
+    ----------
+    Current confidence assigned by the hypothesis engine.
+
+    Confidence is NOT truth probability.
+
+    plausibility
+    ------------
+    Current estimate of whether the hypothesis is internally reasonable
+    given the available model.
+
+    evidence_balance
+    ----------------
+    Net support/opposition derived from recorded evidence.
+
+    Example
+    -------
+        statement =
+            "The observed temperature increase may be caused by sunlight."
+
+        confidence = 0.68
+        plausibility = 0.74
+
+    The system therefore has a reasonably strong candidate without
+    claiming certainty.
+    """
+
+    statement: str
+
+    hypothesis_type: HypothesisType = HypothesisType.UNKNOWN
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    plausibility: float = DEFAULT_PLAUSIBILITY
+
+    status: HypothesisStatus = HypothesisStatus.PROPOSED
+
+    temporal_scope: TemporalScope = TemporalScope.UNKNOWN
+
+    hypothesis_id: str = field(default_factory=_new_id)
+
+    source: str = "unknown"
+
+    parent_hypothesis_id: str | None = None
+
+    tags: set[str] = field(default_factory=set)
+
+    evidence: list[HypothesisEvidence] = field(default_factory=list)
+
+    supporting_count: int = 0
+
+    opposing_count: int = 0
+
+    neutral_count: int = 0
+
+    revision_count: int = 0
+
+    prediction_count: int = 0
+
+    successful_prediction_count: int = 0
+
+    failed_prediction_count: int = 0
+
+    created_at: float = field(default_factory=time.time)
+
+    updated_at: float = field(default_factory=time.time)
+
+    last_evaluated_at: float | None = None
+
+    retired_at: float | None = None
+
+    def __post_init__(self) -> None:
+        self.statement = _normalize_text(self.statement)
+
+        self.source = _normalize_text(self.source)
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_SCORE,
+            MAX_SCORE,
+        )
+
+        self.plausibility = _clamp(
+            self.plausibility,
+            MIN_SCORE,
+            MAX_SCORE,
+        )
+
+        self.created_at = _safe_timestamp(self.created_at)
+        self.updated_at = _safe_timestamp(self.updated_at)
+
+        if self.last_evaluated_at is not None:
+            self.last_evaluated_at = _safe_timestamp(
+                self.last_evaluated_at
+            )
+
+        if self.retired_at is not None:
+            self.retired_at = _safe_timestamp(
+                self.retired_at
+            )
+
+        self.tags = {
+            _normalize_text(tag)
+            for tag in self.tags
+            if _normalize_text(tag)
+        }
+
+    # ------------------------------------------------------------------------
+    # Evidence properties
+    # ------------------------------------------------------------------------
+
+    @property
+    def evidence_count(self) -> int:
+        """Return the currently retained evidence count."""
+        return len(self.evidence)
+
+    @property
+    def net_evidence(self) -> float:
+        """
+        Calculate normalized evidence balance.
+
+        +1.0 = all non-neutral evidence supports.
+        -1.0 = all non-neutral evidence opposes.
+         0.0 = balanced or unavailable.
+        """
+        total = self.supporting_count + self.opposing_count
+
+        if total <= 0:
+            return 0.0
+
+        return (
+            self.supporting_count
+            - self.opposing_count
+        ) / total
+
+    @property
+    def support_ratio(self) -> float:
+        """Return the proportion of non-neutral evidence supporting."""
+        total = self.supporting_count + self.opposing_count
+
+        if total <= 0:
+            return 0.0
+
+        return self.supporting_count / total
+
+    @property
+    def prediction_accuracy(self) -> float:
+        """Return prediction accuracy where prediction history exists."""
+        total = (
+            self.successful_prediction_count
+            + self.failed_prediction_count
+        )
+
+        if total <= 0:
+            return 0.0
+
+        return (
+            self.successful_prediction_count / total
+        )
+
+    @property
+    def age_seconds(self) -> float:
+        """Return the hypothesis age in seconds."""
+        return max(
+            0.0,
+            time.time() - self.created_at,
+        )
+
+    @property
+    def recency_seconds(self) -> float:
+        """Return time since the hypothesis was last updated."""
+        return max(
+            0.0,
+            time.time() - self.updated_at,
+        )
+
+    # ------------------------------------------------------------------------
+    # Evidence handling
+    # ------------------------------------------------------------------------
+
+    def add_evidence(
+        self,
+        evidence: HypothesisEvidence,
+        *,
+        max_evidence: int = DEFAULT_MAX_EVIDENCE,
+        learning_rate: float = DEFAULT_LEARNING_RATE,
+    ) -> None:
+        """
+        Add evidence and revise confidence.
+
+        The update is intentionally bounded and transparent.
+
+        It is NOT Bayesian inference.
+        """
+        if max_evidence < 1:
+            raise ValueError("max_evidence must be >= 1")
+
+        learning_rate = _clamp(
+            learning_rate,
+            0.0,
+            1.0,
+        )
+
+        self.evidence.append(evidence)
+
+        if len(self.evidence) > max_evidence:
+            del self.evidence[:-max_evidence]
+
+        if evidence.polarity == EvidencePolarity.SUPPORTS:
+            self.supporting_count += 1
+
+        elif evidence.polarity == EvidencePolarity.OPPOSES:
+            self.opposing_count += 1
+
+        else:
+            self.neutral_count += 1
+
+        evidence_strength = (
+            evidence.confidence
+            * evidence.weight
+        )
+
+        if evidence.polarity == EvidencePolarity.SUPPORTS:
+            target = evidence_strength
+
+        elif evidence.polarity == EvidencePolarity.OPPOSES:
+            target = 1.0 - evidence_strength
+
+        else:
+            target = self.confidence
+
+        self.confidence = _clamp(
+            self.confidence
+            + (
+                target - self.confidence
+            ) * learning_rate,
+            MIN_SCORE,
+            MAX_SCORE,
+        )
+
+        self.updated_at = time.time()
+        self.last_evaluated_at = self.updated_at
+
+        self.revision_count += 1
+
+        self._update_status()
+
+    # ------------------------------------------------------------------------
+    # Prediction feedback
+    # ------------------------------------------------------------------------
+
+    def record_prediction(
+        self,
+        successful: bool,
+        *,
+        confidence_weight: float = 0.10,
+    ) -> None:
+        """
+        Update the hypothesis from prediction outcome.
+
+        Prediction success does not prove a hypothesis.
+
+        Prediction failure does not automatically disprove it.
+
+        The method therefore applies a bounded adjustment.
+        """
+        self.prediction_count += 1
+
+        confidence_weight = _clamp(
+            confidence_weight,
+            0.0,
+            1.0,
+        )
+
+        if successful:
+            self.successful_prediction_count += 1
+
+            self.confidence = _clamp(
+                self.confidence
+                + (
+                    (1.0 - self.confidence)
+                    * confidence_weight
+                ),
+                MIN_SCORE,
+                MAX_SCORE,
+            )
+
+        else:
+            self.failed_prediction_count += 1
+
+            self.confidence = _clamp(
+                self.confidence
+                * (1.0 - confidence_weight),
+                MIN_SCORE,
+                MAX_SCORE,
+            )
+
+        self.updated_at = time.time()
+        self.last_evaluated_at = self.updated_at
+
+        self.revision_count += 1
+
+        self._update_status()
+
+    # ------------------------------------------------------------------------
+    # Status
+    # ------------------------------------------------------------------------
+
+    def _update_status(self) -> None:
+        """
+        Determine operational status from current evidence.
+
+        Thresholds are intentionally conservative and configurable at
+        the model layer in future versions.
+        """
+        if self.status == HypothesisStatus.RETIRED:
+            return
+
+        if self.evidence_count == 0:
+            self.status = HypothesisStatus.PROPOSED
+            return
+
+        if self.net_evidence < -0.50:
+            self.status = HypothesisStatus.REJECTED
+            return
+
+        if (
+            self.supporting_count > 0
+            and self.opposing_count > 0
+            and abs(self.net_evidence) < 0.40
+        ):
+            self.status = HypothesisStatus.DISPUTED
+            return
+
+        if (
+            self.confidence >= 0.90
+            and self.net_evidence >= 0.60
+        ):
+            self.status = HypothesisStatus.CONFIRMED
+            return
+
+        if (
+            self.confidence >= 0.70
+            and self.net_evidence > 0.20
+        ):
+            self.status = HypothesisStatus.SUPPORTED
+            return
+
+        self.status = HypothesisStatus.ACTIVE
+
+    # ------------------------------------------------------------------------
+    # Scoring
+    # ------------------------------------------------------------------------
+
+    def score(self) -> float:
+        """
+        Produce a bounded operational usefulness score.
+
+        This is NOT a truth probability.
+
+        Components:
+            confidence
+            plausibility
+            evidence balance
+            prediction performance
+        """
+        evidence_factor = _clamp(
+            (self.net_evidence + 1.0) / 2.0,
+            0.0,
+            1.0,
+        )
+
+        if self.prediction_count > 0:
+            prediction_factor = self.prediction_accuracy
+        else:
+            prediction_factor = 0.5
+
+        return _clamp(
+            (
+                self.confidence * 0.40
+                + self.plausibility * 0.25
+                + evidence_factor * 0.20
+                + prediction_factor * 0.15
+            ),
+            MIN_SCORE,
+            MAX_SCORE,
+        )
+
+    # ------------------------------------------------------------------------
+    # Revision
+    # ------------------------------------------------------------------------
+
+    def revise(
+        self,
+        statement: str,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """
+        Revise the proposition while retaining its identity.
+
+        Revision is preferred over creating unnecessary duplicate
+        hypotheses when the conceptual identity remains the same.
+        """
+        new_statement = _normalize_text(statement)
+
+        if not new_statement:
+            raise ValueError(
+                "Hypothesis statement cannot be empty."
+            )
+
+        self.statement = new_statement
+        self.revision_count += 1
+        self.updated_at = time.time()
+
+        if reason:
+            self.tags.add(
+                f"revision:{_normalize_text(reason)}"
+            )
+
+    # ------------------------------------------------------------------------
+    # Retirement
+    # ------------------------------------------------------------------------
+
+    def retire(self, reason: str | None = None) -> None:
+        """
+        Retire the hypothesis without destroying its historical record.
+        """
+        self.status = HypothesisStatus.RETIRED
+        self.retired_at = time.time()
+        self.updated_at = self.retired_at
+
+        if reason:
+            self.tags.add(
+                f"retired:{_normalize_text(reason)}"
+            )
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the hypothesis into migration-friendly plain data."""
+        return {
+            "hypothesis_id": self.hypothesis_id,
+            "statement": self.statement,
+            "hypothesis_type": self.hypothesis_type.value,
+            "confidence": self.confidence,
+            "plausibility": self.plausibility,
+            "status": self.status.value,
+            "temporal_scope": self.temporal_scope.value,
+            "source": self.source,
+            "parent_hypothesis_id": self.parent_hypothesis_id,
+            "tags": sorted(self.tags),
+            "supporting_count": self.supporting_count,
+            "opposing_count": self.opposing_count,
+            "neutral_count": self.neutral_count,
+            "revision_count": self.revision_count,
+            "prediction_count": self.prediction_count,
+            "successful_prediction_count": (
+                self.successful_prediction_count
+            ),
+            "failed_prediction_count": (
+                self.failed_prediction_count
+            ),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "last_evaluated_at": self.last_evaluated_at,
+            "retired_at": self.retired_at,
+            "evidence": [
+                {
+                    "source": item.source,
+                    "polarity": item.polarity.value,
+                    "confidence": item.confidence,
+                    "weight": item.weight,
+                    "observation_id": item.observation_id,
+                    "description": item.description,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.evidence
+            ],
+        }
+
+
+# ============================================================================
+# SECTION 6 — HYPOTHESIS MODEL
+# ============================================================================
+
+class HypothesisModel:
+    """
+    Bounded active hypothesis store.
+
+    Responsibilities
+    ----------------
+    * create hypotheses
+    * retrieve hypotheses
+    * compare candidates
+    * record evidence
+    * record prediction outcomes
+    * detect competing hypotheses
+    * retire stale hypotheses
+    * expose inspectable cognitive state
+
+    This class is deliberately not an executive controller.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_hypotheses: int = DEFAULT_MAX_HYPOTHESES,
+        max_evidence_per_hypothesis: int = DEFAULT_MAX_EVIDENCE,
+    ) -> None:
+        if max_hypotheses < 1:
+            raise ValueError(
+                "max_hypotheses must be >= 1"
+            )
+
+        if max_evidence_per_hypothesis < 1:
+            raise ValueError(
+                "max_evidence_per_hypothesis must be >= 1"
+            )
+
+        self.max_hypotheses = int(max_hypotheses)
+
+        self.max_evidence_per_hypothesis = int(
+            max_evidence_per_hypothesis
+        )
+
+        self._hypotheses: dict[
+            str,
+            Hypothesis,
+        ] = {}
+
+    # ------------------------------------------------------------------------
+    # Creation
+    # ------------------------------------------------------------------------
+
+    def propose(
+        self,
+        statement: str,
+        *,
+        hypothesis_type: HypothesisType = HypothesisType.UNKNOWN,
+        confidence: float = DEFAULT_CONFIDENCE,
+        plausibility: float = DEFAULT_PLAUSIBILITY,
+        temporal_scope: TemporalScope = TemporalScope.UNKNOWN,
+        source: str = "unknown",
+        parent_hypothesis_id: str | None = None,
+        tags: Iterable[str] = (),
+    ) -> Hypothesis:
+        """
+        Create a new hypothesis.
+
+        Duplicate statements are intentionally allowed when they have
+        different provenance or competing context.
+
+        Higher-level deduplication belongs in concepts/reasoning.
+        """
+        if not _normalize_text(statement):
+            raise ValueError(
+                "Hypothesis statement cannot be empty."
+            )
+
+        self._ensure_capacity()
+
+        hypothesis = Hypothesis(
+            statement=statement,
+            hypothesis_type=hypothesis_type,
+            confidence=confidence,
+            plausibility=plausibility,
+            temporal_scope=temporal_scope,
+            source=source,
+            parent_hypothesis_id=parent_hypothesis_id,
+            tags=set(tags),
+        )
+
+        self._hypotheses[
+            hypothesis.hypothesis_id
+        ] = hypothesis
+
+        return hypothesis
+
+    # ------------------------------------------------------------------------
+    # Capacity
+    # ------------------------------------------------------------------------
+
+    def _ensure_capacity(self) -> None:
+        """
+        Evict the least useful active hypothesis when capacity is reached.
+
+        Retired hypotheses are preferred for eviction.
+
+        This prevents low-value active hypotheses from consuming unlimited
+        working cognitive state.
+        """
+        if len(self._hypotheses) < self.max_hypotheses:
+            return
+
+        retired = [
+            hypothesis
+            for hypothesis in self._hypotheses.values()
+            if hypothesis.status == HypothesisStatus.RETIRED
+        ]
+
+        candidates = retired or list(
+            self._hypotheses.values()
+        )
+
+        weakest = min(
+            candidates,
+            key=lambda hypothesis: (
+                hypothesis.score(),
+                hypothesis.updated_at,
+            ),
+        )
+
+        del self._hypotheses[
+            weakest.hypothesis_id
+        ]
+
+    # ------------------------------------------------------------------------
+    # Retrieval
+    # ------------------------------------------------------------------------
+
+    def get(
+        self,
+        hypothesis_id: str,
+    ) -> Hypothesis | None:
+        """Retrieve a hypothesis by unique identifier."""
+        return self._hypotheses.get(
+            _normalize_text(hypothesis_id)
+        )
+
+    def all(
+        self,
+        *,
+        include_retired: bool = False,
+    ) -> list[Hypothesis]:
+        """
+        Return hypotheses ordered by operational score.
+        """
+        hypotheses = list(
+            self._hypotheses.values()
+        )
+
+        if not include_retired:
+            hypotheses = [
+                hypothesis
+                for hypothesis in hypotheses
+                if hypothesis.status
+                != HypothesisStatus.RETIRED
+            ]
+
+        return sorted(
+            hypotheses,
+            key=lambda hypothesis: hypothesis.score(),
+            reverse=True,
+        )
+
+    # ------------------------------------------------------------------------
+    # Evidence
+    # ------------------------------------------------------------------------
+
+    def evaluate(
+        self,
+        hypothesis_id: str,
+        *,
+        source: str,
+        polarity: EvidencePolarity,
+        confidence: float = DEFAULT_CONFIDENCE,
+        weight: float = 1.0,
+        observation_id: str | None = None,
+        description: str | None = None,
+    ) -> Hypothesis | None:
+        """
+        Add evidence to an existing hypothesis.
+
+        Returns None if the hypothesis does not exist.
+        """
+        hypothesis = self.get(hypothesis_id)
+
+        if hypothesis is None:
+            return None
+
+        evidence = HypothesisEvidence(
+            source=source,
+            polarity=polarity,
+            confidence=confidence,
+            weight=weight,
+            observation_id=observation_id,
+            description=description,
+        )
+
+        hypothesis.add_evidence(
+            evidence,
+            max_evidence=(
+                self.max_evidence_per_hypothesis
+            ),
+        )
+
+        return hypothesis
+
+    # ------------------------------------------------------------------------
+    # Prediction feedback
+    # ------------------------------------------------------------------------
+
+    def record_prediction_result(
+        self,
+        hypothesis_id: str,
+        *,
+        successful: bool,
+        confidence_weight: float = 0.10,
+    ) -> Hypothesis | None:
+        """
+        Record the outcome of a prediction associated with a hypothesis.
+        """
+        hypothesis = self.get(hypothesis_id)
+
+        if hypothesis is None:
+            return None
+
+        hypothesis.record_prediction(
+            successful,
+            confidence_weight=confidence_weight,
+        )
+
+        return hypothesis
+
+    # ------------------------------------------------------------------------
+    # Competition
+    # ------------------------------------------------------------------------
+
+    def competing(
+        self,
+        *,
+        statement_tag: str | None = None,
+        hypothesis_type: HypothesisType | None = None,
+    ) -> list[Hypothesis]:
+        """
+        Return potentially competing hypotheses.
+
+        Competition is intentionally lightweight.
+
+        A future reasoning layer may introduce semantic contradiction
+        detection without forcing that complexity into this module.
+        """
+        candidates = self.all()
+
+        if hypothesis_type is not None:
+            candidates = [
+                hypothesis
+                for hypothesis in candidates
+                if hypothesis.hypothesis_type
+                == hypothesis_type
+            ]
+
+        if statement_tag is not None:
+            tag = _normalize_text(statement_tag)
+
+            candidates = [
+                hypothesis
+                for hypothesis in candidates
+                if tag in hypothesis.tags
+            ]
+
+        return candidates
+
+    def compare(
+        self,
+        hypothesis_ids: Iterable[str],
+    ) -> list[dict[str, Any]]:
+        """
+        Compare a set of hypotheses without declaring one objectively true.
+        """
+        results: list[dict[str, Any]] = []
+
+        for hypothesis_id in hypothesis_ids:
+            hypothesis = self.get(hypothesis_id)
+
+            if hypothesis is None:
+                continue
+
+            results.append(
+                {
+                    "hypothesis_id": hypothesis.hypothesis_id,
+                    "statement": hypothesis.statement,
+                    "confidence": hypothesis.confidence,
+                    "plausibility": hypothesis.plausibility,
+                    "net_evidence": hypothesis.net_evidence,
+                    "prediction_accuracy": (
+                        hypothesis.prediction_accuracy
+                    ),
+                    "score": hypothesis.score(),
+                    "status": hypothesis.status.value,
+                }
+            )
+
+        return sorted(
+            results,
+            key=lambda item: item["score"],
+            reverse=True,
+        )
+
+    # ------------------------------------------------------------------------
+    # Staleness
+    # ------------------------------------------------------------------------
+
+    def retire_stale(
+        self,
+        *,
+        stale_after_seconds: float = (
+            DEFAULT_STALE_AFTER_SECONDS
+        ),
+    ) -> list[str]:
+        """
+        Retire hypotheses that have not been updated recently.
+
+        This is maintenance, not truth evaluation.
+        """
+        threshold = max(
+            0.0,
+            float(stale_after_seconds),
+        )
+
+        retired_ids: list[str] = []
+
+        for hypothesis in self._hypotheses.values():
+            if hypothesis.status == HypothesisStatus.RETIRED:
+                continue
+
+            if hypothesis.recency_seconds >= threshold:
+                hypothesis.retire(
+                    reason="stale"
+                )
+
+                retired_ids.append(
+                    hypothesis.hypothesis_id
+                )
+
+        return retired_ids
+
+    # ------------------------------------------------------------------------
+    # Active candidates
+    # ------------------------------------------------------------------------
+
+    def strongest(
+        self,
+        *,
+        limit: int = 5,
+    ) -> list[Hypothesis]:
+        """Return strongest currently active candidates."""
+        if limit < 1:
+            return []
+
+        return self.all()[:limit]
+
+    # ------------------------------------------------------------------------
+    # Explanations
+    # ------------------------------------------------------------------------
+
+    def explain(
+        self,
+        hypothesis_id: str,
+    ) -> dict[str, Any]:
+        """
+        Return a diagnostic explanation of a hypothesis.
+        """
+        hypothesis = self.get(hypothesis_id)
+
+        if hypothesis is None:
+            return {
+                "exists": False,
+                "hypothesis_id": hypothesis_id,
+            }
+
+        return {
+            "exists": True,
+            "hypothesis_id": hypothesis.hypothesis_id,
+            "statement": hypothesis.statement,
+            "type": hypothesis.hypothesis_type.value,
+            "status": hypothesis.status.value,
+            "confidence": hypothesis.confidence,
+            "plausibility": hypothesis.plausibility,
+            "net_evidence": hypothesis.net_evidence,
+            "support_ratio": hypothesis.support_ratio,
+            "prediction_accuracy": (
+                hypothesis.prediction_accuracy
+            ),
+            "score": hypothesis.score(),
+            "evidence_count": hypothesis.evidence_count,
+            "supporting_count": (
+                hypothesis.supporting_count
+            ),
+            "opposing_count": (
+                hypothesis.opposing_count
+            ),
+            "neutral_count": (
+                hypothesis.neutral_count
+            ),
+            "revision_count": (
+                hypothesis.revision_count
+            ),
+            "prediction_count": (
+                hypothesis.prediction_count
+            ),
+        }
+
+    # ------------------------------------------------------------------------
+    # Maintenance
+    # ------------------------------------------------------------------------
+
+    def remove(
+        self,
+        hypothesis_id: str,
+    ) -> bool:
+        """
+        Permanently remove one hypothesis from active storage.
+
+        Retirement should generally be preferred when historical
+        traceability matters.
+        """
+        hypothesis_id = _normalize_text(
+            hypothesis_id
+        )
+
+        if hypothesis_id not in self._hypotheses:
+            return False
+
+        del self._hypotheses[hypothesis_id]
+
+        return True
+
+    def clear(
+        self,
+        *,
+        include_retired: bool = True,
+    ) -> None:
+        """
+        Clear hypotheses.
+
+        If include_retired is False, historical retired hypotheses
+        are preserved.
+        """
+        if include_retired:
+            self._hypotheses.clear()
+            return
+
+        active_ids = [
+            hypothesis.hypothesis_id
+            for hypothesis in self._hypotheses.values()
+            if hypothesis.status
+            != HypothesisStatus.RETIRED
+        ]
+
+        for hypothesis_id in active_ids:
+            del self._hypotheses[hypothesis_id]
+
+    def __len__(self) -> int:
+        return len(self._hypotheses)
+
+    # ------------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the hypothesis model."""
+        return {
+            "max_hypotheses": self.max_hypotheses,
+            "max_evidence_per_hypothesis": (
+                self.max_evidence_per_hypothesis
+            ),
+            "hypotheses": [
+                hypothesis.to_dict()
+                for hypothesis in self._hypotheses.values()
+            ],
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "HypothesisModel":
+        """
+        Reconstruct a hypothesis model from serialized data.
+        """
+        model = cls(
+            max_hypotheses=data.get(
+                "max_hypotheses",
+                DEFAULT_MAX_HYPOTHESES,
+            ),
+            max_evidence_per_hypothesis=data.get(
+                "max_evidence_per_hypothesis",
+                DEFAULT_MAX_EVIDENCE,
+            ),
+        )
+
+        for raw in data.get("hypotheses", []):
+            try:
+                hypothesis_type = HypothesisType(
+                    raw.get(
+                        "hypothesis_type",
+                        HypothesisType.UNKNOWN.value,
+                    )
+                )
+            except ValueError:
+                hypothesis_type = HypothesisType.UNKNOWN
+
+            try:
+                status = HypothesisStatus(
+                    raw.get(
+                        "status",
+                        HypothesisStatus.PROPOSED.value,
+                    )
+                )
+            except ValueError:
+                status = HypothesisStatus.PROPOSED
+
+            try:
+                temporal_scope = TemporalScope(
+                    raw.get(
+                        "temporal_scope",
+                        TemporalScope.UNKNOWN.value,
+                    )
+                )
+            except ValueError:
+                temporal_scope = TemporalScope.UNKNOWN
+
+            hypothesis = Hypothesis(
+                hypothesis_id=raw.get(
+                    "hypothesis_id",
+                    _new_id(),
+                ),
+                statement=raw.get(
+                    "statement",
+                    "",
+                ),
+                hypothesis_type=hypothesis_type,
+                confidence=raw.get(
+                    "confidence",
+                    DEFAULT_CONFIDENCE,
+                ),
+                plausibility=raw.get(
+                    "plausibility",
+                    DEFAULT_PLAUSIBILITY,
+                ),
+                status=status,
+                temporal_scope=temporal_scope,
+                source=raw.get(
+                    "source",
+                    "unknown",
+                ),
+                parent_hypothesis_id=raw.get(
+                    "parent_hypothesis_id"
+                ),
+                tags=set(
+                    raw.get(
+                        "tags",
+                        [],
+                    )
+                ),
+                supporting_count=raw.get(
+                    "supporting_count",
+                    0,
+                ),
+                opposing_count=raw.get(
+                    "opposing_count",
+                    0,
+                ),
+                neutral_count=raw.get(
+                    "neutral_count",
+                    0,
+                ),
+                revision_count=raw.get(
+                    "revision_count",
+                    0,
+                ),
+                prediction_count=raw.get(
+                    "prediction_count",
+                    0,
+                ),
+                successful_prediction_count=raw.get(
+                    "successful_prediction_count",
+                    0,
+                ),
+                failed_prediction_count=raw.get(
+                    "failed_prediction_count",
+                    0,
+                ),
+                created_at=raw.get(
+                    "created_at",
+                    time.time(),
+                ),
+                updated_at=raw.get(
+                    "updated_at",
+                    time.time(),
+                ),
+                last_evaluated_at=raw.get(
+                    "last_evaluated_at"
+                ),
+                retired_at=raw.get(
+                    "retired_at"
+                ),
+            )
+
+            for raw_evidence in raw.get(
+                "evidence",
+                [],
+            ):
+                try:
+                    polarity = EvidencePolarity(
+                        raw_evidence.get(
+                            "polarity",
+                            EvidencePolarity.SUPPORTS.value,
+                        )
+                    )
+                except ValueError:
+                    polarity = EvidencePolarity.NEUTRAL
+
+                hypothesis.evidence.append(
+                    HypothesisEvidence(
+                        source=raw_evidence.get(
+                            "source",
+                            "unknown",
+                        ),
+                        polarity=polarity,
+                        confidence=raw_evidence.get(
+                            "confidence",
+                            DEFAULT_CONFIDENCE,
+                        ),
+                        weight=raw_evidence.get(
+                            "weight",
+                            1.0,
+                        ),
+                        observation_id=raw_evidence.get(
+                            "observation_id"
+                        ),
+                        description=raw_evidence.get(
+                            "description"
+                        ),
+                        timestamp=raw_evidence.get(
+                            "timestamp",
+                            time.time(),
+                        ),
+                    )
+                )
+
+            hypothesis.evidence = hypothesis.evidence[
+                -model.max_evidence_per_hypothesis:
+            ]
+
+            model._hypotheses[
+                hypothesis.hypothesis_id
+            ] = hypothesis
+
+        return model
+
+
+# ============================================================================
+# SECTION 7 — HYPOTHESIS RELATIONSHIP VIEW
+# ============================================================================
+
+class HypothesisGraph:
+    """
+    Lightweight read-oriented facade for hypothesis relationships.
+
+    This does NOT become another cognitive graph.
+
+    Parent/child relationships represent revision or derivation lineage,
+    not causal relationships.
+
+    Causal relationships remain owned by causal.py.
+    Associative relationships remain available to the Thought Lattice.
+    """
+
+    def __init__(
+        self,
+        model: HypothesisModel,
+    ) -> None:
+        self.model = model
+
+    def children(
+        self,
+        hypothesis_id: str,
+    ) -> list[Hypothesis]:
+        """Return hypotheses derived from another hypothesis."""
+        return [
+            hypothesis
+            for hypothesis in self.model.all(
+                include_retired=True
+            )
+            if hypothesis.parent_hypothesis_id
+            == hypothesis_id
+        ]
+
+    def parent(
+        self,
+        hypothesis_id: str,
+    ) -> Hypothesis | None:
+        """Return the direct parent hypothesis."""
+        hypothesis = self.model.get(hypothesis_id)
+
+        if hypothesis is None:
+            return None
+
+        if not hypothesis.parent_hypothesis_id:
+            return None
+
+        return self.model.get(
+            hypothesis.parent_hypothesis_id
+        )
+
+
+# ============================================================================
+# SECTION 8 — SIMPLE HYPOTHESIS GENERATION HELPERS
+# ============================================================================
+
+def create_explanatory_hypothesis(
+    model: HypothesisModel,
+    observation: str,
+    explanation: str,
+    *,
+    confidence: float = DEFAULT_CONFIDENCE,
+    plausibility: float = DEFAULT_PLAUSIBILITY,
+    source: str = "observation",
+) -> Hypothesis:
+    """
+    Convenience constructor for explanatory hypotheses.
+
+    This function does not validate whether the explanation is correct.
+    """
+    statement = (
+        f"{_normalize_text(explanation)} "
+        f"[observation: {_normalize_text(observation)}]"
+    )
+
+    return model.propose(
+        statement,
+        hypothesis_type=HypothesisType.EXPLANATORY,
+        confidence=confidence,
+        plausibility=plausibility,
+        source=source,
+    )
+
+
+def create_predictive_hypothesis(
+    model: HypothesisModel,
+    prediction: str,
+    *,
+    confidence: float = DEFAULT_CONFIDENCE,
+    plausibility: float = DEFAULT_PLAUSIBILITY,
+    source: str = "prediction",
+) -> Hypothesis:
+    """
+    Convenience constructor for predictive hypotheses.
+    """
+    return model.propose(
+        prediction,
+        hypothesis_type=HypothesisType.PREDICTIVE,
+        confidence=confidence,
+        plausibility=plausibility,
+        temporal_scope=TemporalScope.FUTURE,
+        source=source,
+    )
+
+
+# ============================================================================
+# SECTION 9 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-free smoke tests.
+
+    Full behavioral testing belongs in the project's test suite.
+    """
+    results: dict[str, bool] = {}
+
+    model = HypothesisModel(
+        max_hypotheses=4,
+        max_evidence_per_hypothesis=4,
+    )
+
+    hypothesis = model.propose(
+        "Rain is contributing to wet ground.",
+        hypothesis_type=HypothesisType.EXPLANATORY,
+        confidence=0.5,
+        plausibility=0.8,
+        source="test",
+        tags={"weather", "ground"},
+    )
+
+    results["creation"] = (
+        hypothesis.statement
+        == "Rain is contributing to wet ground."
+    )
+
+    results["retrieval"] = (
+        model.get(hypothesis.hypothesis_id)
+        is hypothesis
+    )
+
+    model.evaluate(
+        hypothesis.hypothesis_id,
+        source="sensor",
+        polarity=EvidencePolarity.SUPPORTS,
+        confidence=0.9,
+        description="Rain was detected before ground moisture increased.",
+    )
+
+    results["support"] = (
+        hypothesis.supporting_count == 1
+        and hypothesis.evidence_count == 1
+    )
+
+    model.evaluate(
+        hypothesis.hypothesis_id,
+        source="test",
+        polarity=EvidencePolarity.OPPOSES,
+        confidence=0.8,
+        description="Competing explanation observed.",
+    )
+
+    results["opposition"] = (
+        hypothesis.opposing_count == 1
+    )
+
+    results["bounded_confidence"] = (
+        0.0 <= hypothesis.confidence <= 1.0
+    )
+
+    hypothesis.record_prediction(True)
+
+    results["prediction_tracking"] = (
+        hypothesis.prediction_count == 1
+        and hypothesis.successful_prediction_count == 1
+    )
+
+    hypothesis_id = hypothesis.hypothesis_id
+
+    child = model.propose(
+        "Rain plus runoff is contributing to wet ground.",
+        hypothesis_type=HypothesisType.EXPLANATORY,
+        parent_hypothesis_id=hypothesis_id,
+        source="revision",
+    )
+
+    graph = HypothesisGraph(model)
+
+    results["lineage"] = (
+        graph.parent(child.hypothesis_id)
+        is hypothesis
+    )
+
+    results["child_lookup"] = (
+        child in graph.children(hypothesis_id)
+    )
+
+    serialized = model.to_dict()
+
+    restored = HypothesisModel.from_dict(
+        serialized
+    )
+
+    results["round_trip"] = (
+        restored.get(hypothesis_id)
+        is not None
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 10 — MODULE ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "HypothesisModel self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print(
+        "HypothesisModel self-test passed."
+    )

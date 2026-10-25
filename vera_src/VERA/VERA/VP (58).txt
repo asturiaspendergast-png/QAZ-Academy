@@ -1,0 +1,43 @@
+
+VERA BISHOP — DEVELOPMENT TRACK
+Current architectural principle
+
+
+HARDWARE
+    │
+    ▼
+PERCEPTION
+    │
+    ▼
+SENSORY FUSION
+    │
+    ▼
+WORKING STATE
+    │
+    ▼
+MEMORY
+    │
+    ▼
+COGNITION
+    │
+    ├── Reasoning
+    ├── Planning
+    ├── Thought Lattice
+    ├── Attention
+    ├── Learning
+    └── Decision Making
+    │
+    ▼
+PERSONALITY
+    │
+    ├── OCEAN
+    ├── Affect
+    ├── Emotion
+    ├── Character
+    └── Voice
+    │
+    ▼
+ACTION SELECTION
+    │
+    ▼
+OUTPUT / ACTUATION

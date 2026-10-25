@@ -1,0 +1,261 @@
+"""
+core/config.py
+--------------
+Central configuration boundary for Vera.
+
+This module defines configuration data and validation only.
+It does not execute cognitive, memory, perception, learning,
+personality, or hardware operations.
+
+Architectural rule:
+    configuration expresses policy;
+    runtime systems execute policy.
+"""
+
+from dataclasses import dataclass, field
+from typing import Dict, Any
+
+
+# ============================================================
+# PERFORMANCE PROFILES
+# ============================================================
+
+PERFORMANCE_PROFILES = (
+    "baseline",
+    "elevated",
+    "high",
+    "max_safe",
+    "experimental",
+)
+
+
+# ============================================================
+# RUNTIME CONFIGURATION
+# ============================================================
+
+@dataclass
+class RuntimeConfig:
+    """
+    General application-runtime behavior.
+
+    This configuration does not contain subsystem-specific settings.
+    """
+
+    debug: bool = False
+    development_mode: bool = True
+    deterministic_mode: bool = False
+    graceful_shutdown_timeout: float = 5.0
+
+
+# ============================================================
+# COGNITIVE CONFIGURATION
+# ============================================================
+
+@dataclass
+class CognitiveConfig:
+    """
+    Limits and preferences governing Vera's cognitive workload.
+
+    These values represent software budgets, not claims about
+    biological brain-equivalent processing.
+    """
+
+    working_memory_capacity: int = 7
+    max_thought_candidates: int = 8
+    max_active_goals: int = 5
+    max_reasoning_depth: int = 8
+    attention_budget: float = 1.0
+    background_processing_budget: float = 0.25
+
+    performance_profile: str = "baseline"
+
+
+# ============================================================
+# MEMORY CONFIGURATION
+# ============================================================
+
+@dataclass
+class MemoryConfig:
+    """
+    Memory-system policies.
+
+    Storage implementations belong to the memory subsystem,
+    not this configuration module.
+    """
+
+    max_recall_candidates: int = 12
+    consolidation_interval_seconds: float = 300.0
+    minimum_recall_salience: float = 0.25
+    enable_background_consolidation: bool = True
+
+
+# ============================================================
+# PERSONALITY CONFIGURATION
+# ============================================================
+
+@dataclass
+class PersonalityConfig:
+    """
+    Parameters controlling personality-system responsiveness.
+
+    Personality implementations remain in the personality package.
+    """
+
+    mood_update_rate: float = 0.30
+    affection_decay_per_hour: float = 1.0
+    emotion_memory_salience: float = 2.0
+    trait_nudge_limit: float = 0.03
+
+
+# ============================================================
+# PERCEPTION CONFIGURATION
+# ============================================================
+
+@dataclass
+class PerceptionConfig:
+    """
+    General perception policies.
+
+    Individual sensor implementations will eventually live
+    beneath perception/, not here.
+    """
+
+    enable_vision: bool = True
+    enable_audio: bool = True
+    enable_motion: bool = True
+    enable_temperature: bool = True
+    enable_location: bool = True
+
+    sensor_poll_interval: float = 0.10
+    perception_confidence_threshold: float = 0.50
+
+
+# ============================================================
+# HARDWARE CONFIGURATION
+# ============================================================
+
+@dataclass
+class HardwareConfig:
+    """
+    Hardware-resource preferences and boundaries.
+
+    This is intentionally not a hardware driver.
+    """
+
+    enable_hardware_monitoring: bool = True
+
+    thermal_warning_c: float = 70.0
+    thermal_limit_c: float = 80.0
+
+    memory_warning_percent: float = 80.0
+    memory_limit_percent: float = 95.0
+
+    cpu_target_percent: float = 70.0
+
+
+# ============================================================
+# SAFETY CONFIGURATION
+# ============================================================
+
+@dataclass
+class SafetyConfig:
+    """
+    Non-negotiable runtime safety boundaries.
+
+    Other systems may request behavior, but safety policy
+    ultimately determines whether that behavior is permitted.
+    """
+
+    enable_resource_guard: bool = True
+    enable_thermal_guard: bool = True
+    enable_memory_guard: bool = True
+
+    emergency_shutdown_enabled: bool = True
+
+    maximum_background_load: float = 0.50
+
+
+# ============================================================
+# ROOT CONFIGURATION
+# ============================================================
+
+@dataclass
+class VeraConfig:
+    """
+    Root configuration object.
+
+    All major Vera subsystems receive their configuration
+    through this object rather than maintaining unrelated
+    global configuration variables.
+    """
+
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    cognition: CognitiveConfig = field(default_factory=CognitiveConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    personality: PersonalityConfig = field(default_factory=PersonalityConfig)
+    perception: PerceptionConfig = field(default_factory=PerceptionConfig)
+    hardware: HardwareConfig = field(default_factory=HardwareConfig)
+    safety: SafetyConfig = field(default_factory=SafetyConfig)
+
+    def validate(self) -> None:
+        """
+        Validate configuration invariants.
+
+        Raises:
+            ValueError: when configuration violates a required boundary.
+        """
+
+        if self.cognition.working_memory_capacity < 1:
+            raise ValueError("Working-memory capacity must be >= 1.")
+
+        if self.cognition.max_thought_candidates < 1:
+            raise ValueError("Thought-candidate limit must be >= 1.")
+
+        if self.cognition.performance_profile not in PERFORMANCE_PROFILES:
+            raise ValueError(
+                f"Unknown performance profile: "
+                f"{self.cognition.performance_profile}"
+            )
+
+        if not 0.0 <= self.cognition.attention_budget <= 1.0:
+            raise ValueError("Attention budget must be between 0.0 and 1.0.")
+
+        if self.hardware.thermal_warning_c >= self.hardware.thermal_limit_c:
+            raise ValueError(
+                "Thermal warning threshold must be below thermal limit."
+            )
+
+        if self.hardware.memory_warning_percent >= self.hardware.memory_limit_percent:
+            raise ValueError(
+                "Memory warning threshold must be below memory limit."
+            )
+
+        if not 0.0 <= self.safety.maximum_background_load <= 1.0:
+            raise ValueError(
+                "Maximum background load must be between 0.0 and 1.0."
+            )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert configuration into a serializable dictionary.
+        """
+
+        return {
+            "runtime": vars(self.runtime),
+            "cognition": vars(self.cognition),
+            "memory": vars(self.memory),
+            "personality": vars(self.personality),
+            "perception": vars(self.perception),
+            "hardware": vars(self.hardware),
+            "safety": vars(self.safety),
+        }
+
+
+def create_default_config() -> VeraConfig:
+    """
+    Create and validate Vera's default configuration.
+    """
+
+    config = VeraConfig()
+    config.validate()
+    return config

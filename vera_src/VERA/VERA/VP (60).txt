@@ -1,0 +1,361 @@
+"""
+Vera Bishop
+Core Error Taxonomy
+-------------------
+
+Module:
+    vera.core.errors
+
+Purpose:
+    Defines Vera's centralized exception hierarchy.
+
+Design principles:
+    1. Errors should be specific enough to classify.
+    2. Errors should remain lightweight.
+    3. Errors should not perform logging.
+    4. Errors should not perform recovery.
+    5. Errors should not contain application-specific behavior.
+    6. Higher-level modules decide how an error is handled.
+    7. Catch the narrowest meaningful exception possible.
+
+Architecture:
+    core/errors.py
+        ↓
+    subsystem-specific errors
+        ↓
+    subsystem implementations
+        ↓
+    orchestration / recovery layer
+
+This module intentionally has no external dependencies.
+"""
+
+
+# ============================================================
+# BASE ERROR
+# ============================================================
+
+class VeraError(Exception):
+    """
+    Base exception for expected Vera application failures.
+
+    All Vera-specific exceptions should ultimately inherit from
+    this class.
+
+    This allows higher-level orchestration code to distinguish:
+
+        expected Vera failure
+
+    from:
+
+        unexpected Python/runtime failure
+    """
+
+    pass
+
+
+# ============================================================
+# CONFIGURATION ERRORS
+# ============================================================
+
+class ConfigurationError(VeraError):
+    """
+    Raised when Vera's configuration is invalid, incomplete,
+    contradictory, or otherwise unusable.
+    """
+
+    pass
+
+
+class ConfigurationMissingError(ConfigurationError):
+    """
+    Raised when a required configuration value is absent.
+    """
+
+    pass
+
+
+class ConfigurationValueError(ConfigurationError):
+    """
+    Raised when a configuration value exists but is invalid.
+    """
+
+    pass
+
+
+# ============================================================
+# TYPE / DATA CONTRACT ERRORS
+# ============================================================
+
+class DataContractError(VeraError):
+    """
+    Raised when data violates a defined internal contract.
+
+    Examples:
+
+        - malformed state
+        - invalid serialized structure
+        - unexpected field type
+        - incompatible object representation
+    """
+
+    pass
+
+
+class SerializationError(DataContractError):
+    """
+    Raised when Vera cannot safely serialize internal state.
+    """
+
+    pass
+
+
+class DeserializationError(DataContractError):
+    """
+    Raised when persisted data cannot be safely reconstructed.
+    """
+
+    pass
+
+
+# ============================================================
+# STATE ERRORS
+# ============================================================
+
+class StateError(VeraError):
+    """
+    Raised when Vera enters or encounters an invalid logical state.
+    """
+
+    pass
+
+
+class InvalidStateTransitionError(StateError):
+    """
+    Raised when a subsystem attempts a transition that its state
+    machine does not permit.
+    """
+
+    pass
+
+
+# ============================================================
+# RESOURCE ERRORS
+# ============================================================
+
+class ResourceError(VeraError):
+    """
+    Base class for failures involving required resources.
+    """
+
+    pass
+
+
+class ResourceUnavailableError(ResourceError):
+    """
+    Raised when a required resource cannot currently be accessed.
+    """
+
+    pass
+
+
+class ResourceConflictError(ResourceError):
+    """
+    Raised when two operations attempt to use an incompatible
+    resource simultaneously.
+    """
+
+    pass
+
+
+# ============================================================
+# SUBSYSTEM ERRORS
+# ============================================================
+
+class SubsystemError(VeraError):
+    """
+    Base class for failures originating inside a Vera subsystem.
+
+    This deliberately remains generic.
+
+    Future subsystem modules may define specialized subclasses
+    beneath this class without modifying the core taxonomy.
+    """
+
+    pass
+
+
+class InitializationError(SubsystemError):
+    """
+    Raised when a subsystem cannot initialize successfully.
+    """
+
+    pass
+
+
+class ShutdownError(SubsystemError):
+    """
+    Raised when a subsystem cannot shut down cleanly.
+    """
+
+    pass
+
+
+# ============================================================
+# HARDWARE / DEVICE ERRORS
+# ============================================================
+
+class HardwareError(SubsystemError):
+    """
+    Base class for hardware-interface failures.
+
+    This does not assume any particular hardware platform.
+    """
+
+    pass
+
+
+class DeviceUnavailableError(HardwareError):
+    """
+    Raised when a device expected by Vera is unavailable.
+    """
+
+    pass
+
+
+class DeviceCommunicationError(HardwareError):
+    """
+    Raised when communication with a device fails.
+    """
+
+    pass
+
+
+# ============================================================
+# SENSOR ERRORS
+# ============================================================
+
+class SensorError(HardwareError):
+    """
+    Base class for sensor-related failures.
+    """
+
+    pass
+
+
+class SensorUnavailableError(SensorError):
+    """
+    Raised when a sensor cannot currently provide data.
+    """
+
+    pass
+
+
+class SensorDataError(SensorError):
+    """
+    Raised when sensor data exists but fails validation.
+    """
+
+    pass
+
+
+# ============================================================
+# MEMORY ERRORS
+# ============================================================
+
+class MemorySystemError(SubsystemError):
+    """
+    Base class for Vera memory-system failures.
+
+    This is intentionally separate from Python's built-in
+    MemoryError.
+
+    It refers to Vera's own memory architecture rather than
+    exhausted physical system memory.
+    """
+
+    pass
+
+
+class MemoryIntegrityError(MemorySystemError):
+    """
+    Raised when stored memory fails an integrity check.
+    """
+
+    pass
+
+
+class MemoryCapacityError(MemorySystemError):
+    """
+    Raised when a Vera-managed memory structure reaches a defined
+    architectural capacity limit.
+    """
+
+    pass
+
+
+# ============================================================
+# COGNITIVE PROCESSING ERRORS
+# ============================================================
+
+class CognitiveProcessingError(SubsystemError):
+    """
+    Base class for failures inside Vera's reasoning, cognition,
+    inference, or thought-processing systems.
+    """
+
+    pass
+
+
+class ProcessingLimitError(CognitiveProcessingError):
+    """
+    Raised when a defined processing boundary prevents an operation
+    from continuing safely.
+
+    This represents a software-level architectural boundary.
+
+    It should NOT be interpreted as a measurement of literal human
+    brain capacity.
+    """
+
+    pass
+
+
+class CognitiveStateError(CognitiveProcessingError):
+    """
+    Raised when cognitive processing encounters an invalid internal
+    state.
+    """
+
+    pass
+
+
+# ============================================================
+# SAFETY ERRORS
+# ============================================================
+
+class SafetyError(VeraError):
+    """
+    Base class for safety-related failures.
+
+    Safety handling belongs to higher-level policy/control systems,
+    not this module.
+    """
+
+    pass
+
+
+class SafetyLimitExceededError(SafetyError):
+    """
+    Raised when a defined software safety limit has been exceeded.
+    """
+
+    pass
+
+
+class EmergencyShutdownError(SafetyError):
+    """
+    Raised when a subsystem must enter an emergency shutdown state.
+    """
+
+    pass

@@ -1,0 +1,1490 @@
+"""
+Vera Bishop — core/cognition/metacognition.py
+==============================================
+
+Version: 0.1.0
+Status: Cognitive foundation / contract-oriented implementation
+
+Hierarchy position
+------------------
+068  core/cognition/__init__.py
+069  core/cognition/attention.py
+070  core/cognition/causal.py
+071  core/cognition/cellular_memory.py
+072  core/cognition/concepts.py
+073  core/cognition/hypotheses.py
+074  core/cognition/metacognition.py       <-- THIS MODULE
+075  core/cognition/planning.py
+076  core/cognition/prediction.py
+077  core/cognition/reasoning.py
+078  core/cognition/thought_lattice_adapter.py
+079  core/cognition/working_memory.py
+
+Purpose
+-------
+Provide Vera with a bounded, inspectable metacognitive layer.
+
+Metacognition is the system's ability to monitor and evaluate aspects
+of its own cognitive processing without confusing monitoring with
+consciousness.
+
+This module provides infrastructure for questions such as:
+
+    "How confident am I?"
+    "What evidence supports this conclusion?"
+    "What assumptions am I using?"
+    "Did my prediction fail?"
+    "Did I contradict something I previously believed?"
+    "Which cognitive process produced this result?"
+    "Should this conclusion be reconsidered?"
+    "What information is missing?"
+    "Is my reasoning sufficiently supported?"
+
+This module does NOT claim that Vera is conscious, sentient, self-aware,
+or biologically equivalent to a human.
+
+Architectural rule
+------------------
+    Input
+      |
+      v
+    Cognitive process
+      |
+      v
+    Result
+      |
+      v
+    Metacognitive observation
+      |
+      +--> confidence
+      +--> uncertainty
+      +--> assumptions
+      +--> contradictions
+      +--> prediction error
+      +--> provenance
+      +--> review priority
+      |
+      v
+    Higher-level reasoning / planning
+
+Responsibilities
+----------------
+* monitor cognitive results
+* track confidence
+* track uncertainty
+* record assumptions
+* detect basic contradictions
+* track prediction outcomes
+* identify results requiring review
+* preserve provenance
+* expose bounded self-evaluation
+* provide diagnostic information
+
+Non-responsibilities
+--------------------
+* personality
+* direct hardware control
+* raw sensor processing
+* memory persistence
+* causal discovery
+* autonomous self-modification
+* unrestricted recursive cognition
+* deciding what Vera "feels"
+* declaring consciousness
+* replacing reasoning.py
+* replacing hypotheses.py
+* replacing working_memory.py
+
+Design principles
+-----------------
+1. Metacognition observes cognition; it does not replace cognition.
+2. Confidence is not truth.
+3. Uncertainty is not failure.
+4. Prediction error is information.
+5. Contradiction should trigger review, not automatic deletion.
+6. Provenance must remain inspectable.
+7. Cognitive monitoring must remain bounded.
+8. The system must be able to say "unknown."
+9. Self-evaluation must not recursively consume unlimited resources.
+10. Future learning systems may replace individual scoring policies
+    without breaking the public interface.
+
+Important distinction
+---------------------
+A metacognitive record describes Vera's internal processing state.
+
+It does not establish subjective experience.
+
+For example:
+
+    confidence = 0.85
+
+means:
+
+    "The current evaluation mechanism assigns high confidence."
+
+It does NOT mean:
+
+    "Vera feels 85% certain."
+
+This distinction must remain explicit throughout the architecture.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+import time
+from typing import Any, Iterable
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_RECORDS = 2048
+DEFAULT_MAX_ASSUMPTIONS = 16
+DEFAULT_MAX_EVIDENCE = 16
+DEFAULT_MAX_CONTRADICTIONS = 16
+DEFAULT_MAX_HISTORY = 32
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+MIN_UNCERTAINTY = 0.0
+MAX_UNCERTAINTY = 1.0
+
+MIN_ERROR = -1.0
+MAX_ERROR = 1.0
+
+DEFAULT_REVIEW_THRESHOLD = 0.50
+DEFAULT_CONTRADICTION_THRESHOLD = 0.60
+
+
+# ============================================================================
+# SECTION 2 — ENUMERATIONS
+# ============================================================================
+
+class CognitiveState(str, Enum):
+    """
+    Broad state assigned to a monitored cognitive result.
+    """
+
+    UNKNOWN = "unknown"
+    FORMING = "forming"
+    STABLE = "stable"
+    UNCERTAIN = "uncertain"
+    CONFLICTED = "conflicted"
+    FAILED = "failed"
+    REQUIRES_REVIEW = "requires_review"
+
+
+class EvidenceType(str, Enum):
+    """
+    General provenance classification for metacognitive evidence.
+    """
+
+    OBSERVATION = "observation"
+    MEMORY = "memory"
+    INFERENCE = "inference"
+    PREDICTION = "prediction"
+    USER_INPUT = "user_input"
+    SENSOR = "sensor"
+    SIMULATION = "simulation"
+    INTERNAL = "internal"
+    UNKNOWN = "unknown"
+
+
+class ReviewPriority(str, Enum):
+    """
+    Priority assigned to cognitive material requiring review.
+    """
+
+    NONE = "none"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class ContradictionType(str, Enum):
+    """
+    Basic contradiction classifications.
+    """
+
+    DIRECT = "direct"
+    EVIDENCE = "evidence"
+    TEMPORAL = "temporal"
+    PREDICTION = "prediction"
+    ASSUMPTION = "assumption"
+    UNKNOWN = "unknown"
+
+
+class PredictionOutcome(str, Enum):
+    """
+    Result of comparing a prediction with an observed outcome.
+    """
+
+    UNKNOWN = "unknown"
+    CORRECT = "correct"
+    PARTIAL = "partial"
+    INCORRECT = "incorrect"
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Clamp a numeric value into a bounded range."""
+    return max(
+        minimum,
+        min(maximum, float(value)),
+    )
+
+
+def _safe_timestamp(value: Any) -> float:
+    """
+    Convert a timestamp to a finite float.
+
+    Invalid values fall back to the current time.
+    """
+    try:
+        result = float(value)
+
+        if math.isfinite(result):
+            return result
+
+    except (TypeError, ValueError):
+        pass
+
+    return time.time()
+
+
+def _normalize_text(value: Any) -> str:
+    """Convert arbitrary input into normalized text."""
+    return str(value).strip()
+
+
+# ============================================================================
+# SECTION 4 — EVIDENCE RECORD
+# ============================================================================
+
+@dataclass(frozen=True)
+class MetacognitiveEvidence:
+    """
+    Evidence associated with a monitored cognitive result.
+    """
+
+    source: str
+    evidence_type: EvidenceType = EvidenceType.UNKNOWN
+    confidence: float = 0.5
+    description: str | None = None
+    reference_id: str | None = None
+    timestamp: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "source",
+            _normalize_text(self.source),
+        )
+
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "timestamp",
+            _safe_timestamp(self.timestamp),
+        )
+
+
+# ============================================================================
+# SECTION 5 — ASSUMPTION
+# ============================================================================
+
+@dataclass(frozen=True)
+class Assumption:
+    """
+    An assumption used during cognitive processing.
+
+    Assumptions are recorded explicitly so later reasoning can determine
+    whether a conclusion depends upon uncertain premises.
+    """
+
+    statement: str
+    confidence: float = 0.5
+    source: str = "unknown"
+    timestamp: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "statement",
+            _normalize_text(self.statement),
+        )
+
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "timestamp",
+            _safe_timestamp(self.timestamp),
+        )
+
+
+# ============================================================================
+# SECTION 6 — CONTRADICTION
+# ============================================================================
+
+@dataclass(frozen=True)
+class Contradiction:
+    """
+    Represents a detected conflict.
+
+    A contradiction is an observation requiring examination.
+
+    It does not automatically determine which proposition is wrong.
+    """
+
+    statement_a: str
+    statement_b: str
+
+    contradiction_type: ContradictionType = (
+        ContradictionType.UNKNOWN
+    )
+
+    severity: float = 0.5
+
+    source_a: str | None = None
+    source_b: str | None = None
+
+    description: str | None = None
+
+    timestamp: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "statement_a",
+            _normalize_text(self.statement_a),
+        )
+
+        object.__setattr__(
+            self,
+            "statement_b",
+            _normalize_text(self.statement_b),
+        )
+
+        object.__setattr__(
+            self,
+            "severity",
+            _clamp(
+                self.severity,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "timestamp",
+            _safe_timestamp(self.timestamp),
+        )
+
+
+# ============================================================================
+# SECTION 7 — PREDICTION EVALUATION
+# ============================================================================
+
+@dataclass(frozen=True)
+class PredictionEvaluation:
+    """
+    Records the result of comparing a prediction against an outcome.
+    """
+
+    prediction: str
+    expected_value: Any
+    observed_value: Any
+
+    outcome: PredictionOutcome = PredictionOutcome.UNKNOWN
+
+    error: float = 0.0
+    confidence: float = 0.5
+
+    source: str = "prediction"
+
+    timestamp: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "error",
+            _clamp(
+                self.error,
+                MIN_ERROR,
+                MAX_ERROR,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "timestamp",
+            _safe_timestamp(self.timestamp),
+        )
+
+
+# ============================================================================
+# SECTION 8 — COGNITIVE RECORD
+# ============================================================================
+
+@dataclass
+class CognitiveRecord:
+    """
+    Inspectable representation of one cognitive result.
+
+    This is the central data object monitored by this module.
+    """
+
+    record_id: str
+
+    process: str
+
+    subject: str
+
+    result: Any
+
+    confidence: float = 0.5
+    uncertainty: float = 0.5
+
+    state: CognitiveState = CognitiveState.FORMING
+
+    assumptions: list[Assumption] = field(
+        default_factory=list
+    )
+
+    evidence: list[MetacognitiveEvidence] = field(
+        default_factory=list
+    )
+
+    contradictions: list[Contradiction] = field(
+        default_factory=list
+    )
+
+    predictions: list[PredictionEvaluation] = field(
+        default_factory=list
+    )
+
+    review_priority: ReviewPriority = ReviewPriority.NONE
+
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+
+    metadata: dict[str, Any] = field(
+        default_factory=dict
+    )
+
+    def __post_init__(self) -> None:
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.uncertainty = _clamp(
+            self.uncertainty,
+            MIN_UNCERTAINTY,
+            MAX_UNCERTAINTY,
+        )
+
+        self.created_at = _safe_timestamp(
+            self.created_at
+        )
+
+        self.updated_at = _safe_timestamp(
+            self.updated_at
+        )
+
+    @property
+    def contradiction_score(self) -> float:
+        """Return the strongest recorded contradiction severity."""
+        if not self.contradictions:
+            return 0.0
+
+        return max(
+            contradiction.severity
+            for contradiction in self.contradictions
+        )
+
+    @property
+    def prediction_error(self) -> float:
+        """
+        Return the mean absolute prediction error.
+        """
+        if not self.predictions:
+            return 0.0
+
+        return sum(
+            abs(prediction.error)
+            for prediction in self.predictions
+        ) / len(self.predictions)
+
+    @property
+    def assumption_risk(self) -> float:
+        """
+        Estimate risk introduced by uncertain assumptions.
+
+        This is a heuristic, not a probability.
+        """
+        if not self.assumptions:
+            return 0.0
+
+        average_confidence = sum(
+            assumption.confidence
+            for assumption in self.assumptions
+        ) / len(self.assumptions)
+
+        return _clamp(
+            1.0 - average_confidence,
+            0.0,
+            1.0,
+        )
+
+    @property
+    def review_score(self) -> float:
+        """
+        Calculate bounded review urgency.
+
+        Higher values mean the result deserves more examination.
+        """
+        return _clamp(
+            (
+                self.uncertainty
+                + self.contradiction_score
+                + self.prediction_error
+                + self.assumption_risk
+            ) / 4.0,
+            0.0,
+            1.0,
+        )
+
+    def add_assumption(
+        self,
+        assumption: Assumption,
+        maximum: int = DEFAULT_MAX_ASSUMPTIONS,
+    ) -> None:
+        """Add a bounded assumption."""
+        self.assumptions.append(assumption)
+
+        if len(self.assumptions) > maximum:
+            del self.assumptions[:-maximum]
+
+        self.updated_at = time.time()
+
+    def add_evidence(
+        self,
+        evidence: MetacognitiveEvidence,
+        maximum: int = DEFAULT_MAX_EVIDENCE,
+    ) -> None:
+        """Add bounded evidence."""
+        self.evidence.append(evidence)
+
+        if len(self.evidence) > maximum:
+            del self.evidence[:-maximum]
+
+        self.updated_at = time.time()
+
+    def add_contradiction(
+        self,
+        contradiction: Contradiction,
+        maximum: int = DEFAULT_MAX_CONTRADICTIONS,
+    ) -> None:
+        """Add bounded contradiction information."""
+        self.contradictions.append(contradiction)
+
+        if len(self.contradictions) > maximum:
+            del self.contradictions[:-maximum]
+
+        self.updated_at = time.time()
+
+    def add_prediction(
+        self,
+        evaluation: PredictionEvaluation,
+        maximum: int = DEFAULT_MAX_HISTORY,
+    ) -> None:
+        """Add bounded prediction evaluation."""
+        self.predictions.append(evaluation)
+
+        if len(self.predictions) > maximum:
+            del self.predictions[:-maximum]
+
+        self.updated_at = time.time()
+
+    def evaluate_state(
+        self,
+        review_threshold: float = DEFAULT_REVIEW_THRESHOLD,
+        contradiction_threshold: float = (
+            DEFAULT_CONTRADICTION_THRESHOLD
+        ),
+    ) -> CognitiveState:
+        """
+        Recalculate the record's broad cognitive state.
+        """
+        review_threshold = _clamp(
+            review_threshold,
+            0.0,
+            1.0,
+        )
+
+        contradiction_threshold = _clamp(
+            contradiction_threshold,
+            0.0,
+            1.0,
+        )
+
+        if (
+            self.contradiction_score
+            >= contradiction_threshold
+        ):
+            self.state = CognitiveState.CONFLICTED
+
+        elif self.review_score >= review_threshold:
+            self.state = CognitiveState.REQUIRES_REVIEW
+
+        elif self.uncertainty >= 0.70:
+            self.state = CognitiveState.UNCERTAIN
+
+        elif self.confidence >= 0.75:
+            self.state = CognitiveState.STABLE
+
+        else:
+            self.state = CognitiveState.FORMING
+
+        self.review_priority = self._calculate_priority()
+
+        self.updated_at = time.time()
+
+        return self.state
+
+    def _calculate_priority(self) -> ReviewPriority:
+        """Convert review score into a bounded priority level."""
+        score = self.review_score
+
+        if score >= 0.90:
+            return ReviewPriority.CRITICAL
+
+        if score >= 0.70:
+            return ReviewPriority.HIGH
+
+        if score >= 0.50:
+            return ReviewPriority.MEDIUM
+
+        if score >= 0.25:
+            return ReviewPriority.LOW
+
+        return ReviewPriority.NONE
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the record into plain data."""
+        return {
+            "record_id": self.record_id,
+            "process": self.process,
+            "subject": self.subject,
+            "result": self.result,
+            "confidence": self.confidence,
+            "uncertainty": self.uncertainty,
+            "state": self.state.value,
+            "review_priority": self.review_priority.value,
+            "review_score": self.review_score,
+            "contradiction_score": (
+                self.contradiction_score
+            ),
+            "prediction_error": self.prediction_error,
+            "assumption_risk": self.assumption_risk,
+            "assumptions": [
+                {
+                    "statement": item.statement,
+                    "confidence": item.confidence,
+                    "source": item.source,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.assumptions
+            ],
+            "evidence": [
+                {
+                    "source": item.source,
+                    "evidence_type": item.evidence_type.value,
+                    "confidence": item.confidence,
+                    "description": item.description,
+                    "reference_id": item.reference_id,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.evidence
+            ],
+            "contradictions": [
+                {
+                    "statement_a": item.statement_a,
+                    "statement_b": item.statement_b,
+                    "contradiction_type": (
+                        item.contradiction_type.value
+                    ),
+                    "severity": item.severity,
+                    "source_a": item.source_a,
+                    "source_b": item.source_b,
+                    "description": item.description,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.contradictions
+            ],
+            "predictions": [
+                {
+                    "prediction": item.prediction,
+                    "expected_value": item.expected_value,
+                    "observed_value": item.observed_value,
+                    "outcome": item.outcome.value,
+                    "error": item.error,
+                    "confidence": item.confidence,
+                    "source": item.source,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.predictions
+            ],
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "metadata": dict(self.metadata),
+        }
+
+
+# ============================================================================
+# SECTION 9 — METACOGNITIVE MONITOR
+# ============================================================================
+
+class MetacognitiveMonitor:
+    """
+    Bounded manager for CognitiveRecord objects.
+
+    This is the primary integration point for other cognitive modules.
+
+    Expected relationships
+    ----------------------
+    hypotheses.py
+        -> registers hypotheses and confidence
+
+    reasoning.py
+        -> registers reasoning results
+
+    prediction.py
+        -> submits prediction outcomes
+
+    causal.py
+        -> contributes causal evidence
+
+    working_memory.py
+        -> may provide currently active cognitive material
+
+    planning.py
+        -> may use review priorities before committing to plans
+
+    thought_lattice_adapter.py
+        -> may expose associative context
+
+    memory layer
+        -> eventually persists selected metacognitive records
+    """
+
+    def __init__(
+        self,
+        max_records: int = DEFAULT_MAX_RECORDS,
+        max_assumptions: int = DEFAULT_MAX_ASSUMPTIONS,
+        max_evidence: int = DEFAULT_MAX_EVIDENCE,
+        max_contradictions: int = DEFAULT_MAX_CONTRADICTIONS,
+        max_prediction_history: int = DEFAULT_MAX_HISTORY,
+    ) -> None:
+        if max_records < 1:
+            raise ValueError(
+                "max_records must be >= 1"
+            )
+
+        self.max_records = int(max_records)
+
+        self.max_assumptions = int(max_assumptions)
+        self.max_evidence = int(max_evidence)
+        self.max_contradictions = int(max_contradictions)
+        self.max_prediction_history = int(
+            max_prediction_history
+        )
+
+        self._records: dict[str, CognitiveRecord] = {}
+
+    # ------------------------------------------------------------------------
+    # Record management
+    # ------------------------------------------------------------------------
+
+    def register(
+        self,
+        record_id: str,
+        process: str,
+        subject: str,
+        result: Any,
+        *,
+        confidence: float = 0.5,
+        uncertainty: float = 0.5,
+        metadata: dict[str, Any] | None = None,
+    ) -> CognitiveRecord:
+        """
+        Register a cognitive result.
+
+        Existing IDs are updated rather than duplicated.
+        """
+        record_id = _normalize_text(record_id)
+
+        if not record_id:
+            raise ValueError(
+                "record_id cannot be empty"
+            )
+
+        record = self._records.get(record_id)
+
+        if record is None:
+            self._ensure_capacity()
+
+            record = CognitiveRecord(
+                record_id=record_id,
+                process=_normalize_text(process),
+                subject=_normalize_text(subject),
+                result=result,
+                confidence=confidence,
+                uncertainty=uncertainty,
+                metadata=dict(metadata or {}),
+            )
+
+            self._records[record_id] = record
+
+        else:
+            record.process = _normalize_text(process)
+            record.subject = _normalize_text(subject)
+            record.result = result
+            record.confidence = _clamp(
+                confidence,
+                0.0,
+                1.0,
+            )
+            record.uncertainty = _clamp(
+                uncertainty,
+                0.0,
+                1.0,
+            )
+
+            if metadata:
+                record.metadata.update(metadata)
+
+            record.updated_at = time.time()
+
+        record.evaluate_state()
+
+        return record
+
+    def _ensure_capacity(self) -> None:
+        """
+        Evict the least important record when the active monitor is full.
+
+        Long-term archival belongs elsewhere.
+        """
+        if len(self._records) < self.max_records:
+            return
+
+        weakest_id, _ = min(
+            self._records.items(),
+            key=lambda pair: (
+                pair[1].review_score,
+                pair[1].updated_at,
+            ),
+        )
+
+        del self._records[weakest_id]
+
+    def get(
+        self,
+        record_id: str,
+    ) -> CognitiveRecord | None:
+        """Retrieve one cognitive record."""
+        return self._records.get(
+            _normalize_text(record_id)
+        )
+
+    def remove(
+        self,
+        record_id: str,
+    ) -> bool:
+        """Remove one active record."""
+        record_id = _normalize_text(record_id)
+
+        if record_id not in self._records:
+            return False
+
+        del self._records[record_id]
+        return True
+
+    def clear(self) -> None:
+        """Clear active metacognitive records."""
+        self._records.clear()
+
+    # ------------------------------------------------------------------------
+    # Assumptions
+    # ------------------------------------------------------------------------
+
+    def add_assumption(
+        self,
+        record_id: str,
+        statement: str,
+        *,
+        confidence: float = 0.5,
+        source: str = "unknown",
+    ) -> CognitiveRecord:
+        """
+        Attach an explicit assumption to a cognitive result.
+        """
+        record = self._require(record_id)
+
+        record.add_assumption(
+            Assumption(
+                statement=statement,
+                confidence=confidence,
+                source=source,
+            ),
+            maximum=self.max_assumptions,
+        )
+
+        record.evaluate_state()
+
+        return record
+
+    # ------------------------------------------------------------------------
+    # Evidence
+    # ------------------------------------------------------------------------
+
+    def add_evidence(
+        self,
+        record_id: str,
+        source: str,
+        *,
+        evidence_type: EvidenceType = EvidenceType.UNKNOWN,
+        confidence: float = 0.5,
+        description: str | None = None,
+        reference_id: str | None = None,
+    ) -> CognitiveRecord:
+        """
+        Attach evidence provenance to a cognitive result.
+        """
+        record = self._require(record_id)
+
+        record.add_evidence(
+            MetacognitiveEvidence(
+                source=source,
+                evidence_type=evidence_type,
+                confidence=confidence,
+                description=description,
+                reference_id=reference_id,
+            ),
+            maximum=self.max_evidence,
+        )
+
+        record.evaluate_state()
+
+        return record
+
+    # ------------------------------------------------------------------------
+    # Contradictions
+    # ------------------------------------------------------------------------
+
+    def add_contradiction(
+        self,
+        record_id: str,
+        statement_a: str,
+        statement_b: str,
+        *,
+        contradiction_type: ContradictionType = (
+            ContradictionType.UNKNOWN
+        ),
+        severity: float = 0.5,
+        source_a: str | None = None,
+        source_b: str | None = None,
+        description: str | None = None,
+    ) -> CognitiveRecord:
+        """
+        Attach a contradiction to a cognitive result.
+
+        Contradictions trigger review but do not automatically delete
+        or overwrite either proposition.
+        """
+        record = self._require(record_id)
+
+        record.add_contradiction(
+            Contradiction(
+                statement_a=statement_a,
+                statement_b=statement_b,
+                contradiction_type=contradiction_type,
+                severity=severity,
+                source_a=source_a,
+                source_b=source_b,
+                description=description,
+            ),
+            maximum=self.max_contradictions,
+        )
+
+        record.evaluate_state()
+
+        return record
+
+    # ------------------------------------------------------------------------
+    # Prediction error
+    # ------------------------------------------------------------------------
+
+    def evaluate_prediction(
+        self,
+        record_id: str,
+        prediction: str,
+        expected_value: Any,
+        observed_value: Any,
+        *,
+        outcome: PredictionOutcome = (
+            PredictionOutcome.UNKNOWN
+        ),
+        error: float = 0.0,
+        confidence: float = 0.5,
+        source: str = "prediction",
+    ) -> CognitiveRecord:
+        """
+        Record prediction performance.
+
+        Prediction error is treated as feedback rather than punishment.
+        """
+        record = self._require(record_id)
+
+        record.add_prediction(
+            PredictionEvaluation(
+                prediction=prediction,
+                expected_value=expected_value,
+                observed_value=observed_value,
+                outcome=outcome,
+                error=error,
+                confidence=confidence,
+                source=source,
+            ),
+            maximum=self.max_prediction_history,
+        )
+
+        record.evaluate_state()
+
+        return record
+
+    # ------------------------------------------------------------------------
+    # Confidence management
+    # ------------------------------------------------------------------------
+
+    def revise_confidence(
+        self,
+        record_id: str,
+        confidence: float,
+        *,
+        reason: str | None = None,
+    ) -> CognitiveRecord:
+        """
+        Explicitly revise confidence.
+
+        This does not silently rewrite the result itself.
+        """
+        record = self._require(record_id)
+
+        previous = record.confidence
+
+        record.confidence = _clamp(
+            confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        if reason:
+            record.metadata.setdefault(
+                "confidence_revision_history",
+                [],
+            )
+
+            history = record.metadata[
+                "confidence_revision_history"
+            ]
+
+            if isinstance(history, list):
+                history.append(
+                    {
+                        "previous": previous,
+                        "new": record.confidence,
+                        "reason": reason,
+                        "timestamp": time.time(),
+                    }
+                )
+
+                if len(history) > self.max_prediction_history:
+                    del history[
+                        :-self.max_prediction_history
+                    ]
+
+        record.evaluate_state()
+
+        return record
+
+    # ------------------------------------------------------------------------
+    # Review
+    # ------------------------------------------------------------------------
+
+    def needs_review(
+        self,
+        record_id: str,
+        threshold: float = DEFAULT_REVIEW_THRESHOLD,
+    ) -> bool:
+        """
+        Determine whether a cognitive result currently deserves review.
+        """
+        record = self._require(record_id)
+
+        threshold = _clamp(
+            threshold,
+            0.0,
+            1.0,
+        )
+
+        return record.review_score >= threshold
+
+    def review_queue(
+        self,
+        *,
+        minimum_priority: ReviewPriority = (
+            ReviewPriority.LOW
+        ),
+        limit: int = 20,
+    ) -> list[CognitiveRecord]:
+        """
+        Return records requiring review.
+
+        Results are ordered from highest review score downward.
+        """
+        if limit < 1:
+            return []
+
+        priority_order = {
+            ReviewPriority.NONE: 0,
+            ReviewPriority.LOW: 1,
+            ReviewPriority.MEDIUM: 2,
+            ReviewPriority.HIGH: 3,
+            ReviewPriority.CRITICAL: 4,
+        }
+
+        minimum = priority_order[
+            minimum_priority
+        ]
+
+        records = [
+            record
+            for record in self._records.values()
+            if priority_order[
+                record.review_priority
+            ] >= minimum
+        ]
+
+        return sorted(
+            records,
+            key=lambda record: (
+                record.review_score,
+                record.updated_at,
+            ),
+            reverse=True,
+        )[:limit]
+
+    # ------------------------------------------------------------------------
+    # Inspection
+    # ------------------------------------------------------------------------
+
+    def inspect(
+        self,
+        record_id: str,
+    ) -> dict[str, Any]:
+        """
+        Produce a complete diagnostic representation.
+        """
+        record = self._require(record_id)
+
+        record.evaluate_state()
+
+        return record.to_dict()
+
+    def summary(self) -> dict[str, Any]:
+        """
+        Produce an aggregate monitor summary.
+
+        This is intended for diagnostics and future executive systems.
+        """
+        records = list(self._records.values())
+
+        if not records:
+            return {
+                "records": 0,
+                "average_confidence": 0.0,
+                "average_uncertainty": 0.0,
+                "requires_review": 0,
+                "conflicted": 0,
+            }
+
+        for record in records:
+            record.evaluate_state()
+
+        return {
+            "records": len(records),
+            "average_confidence": (
+                sum(
+                    record.confidence
+                    for record in records
+                )
+                / len(records)
+            ),
+            "average_uncertainty": (
+                sum(
+                    record.uncertainty
+                    for record in records
+                )
+                / len(records)
+            ),
+            "requires_review": sum(
+                record.state
+                == CognitiveState.REQUIRES_REVIEW
+                for record in records
+            ),
+            "conflicted": sum(
+                record.state
+                == CognitiveState.CONFLICTED
+                for record in records
+            ),
+            "failed": sum(
+                record.state
+                == CognitiveState.FAILED
+                for record in records
+            ),
+            "high_priority": sum(
+                record.review_priority
+                in (
+                    ReviewPriority.HIGH,
+                    ReviewPriority.CRITICAL,
+                )
+                for record in records
+            ),
+        }
+
+    # ------------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------------
+
+    def _require(
+        self,
+        record_id: str,
+    ) -> CognitiveRecord:
+        """Retrieve a record or raise a clear error."""
+        record = self.get(record_id)
+
+        if record is None:
+            raise KeyError(
+                f"Unknown cognitive record: {record_id}"
+            )
+
+        return record
+
+    # ------------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Serialize active metacognitive state.
+
+        Persistence remains outside this module.
+        """
+        return {
+            "max_records": self.max_records,
+            "max_assumptions": self.max_assumptions,
+            "max_evidence": self.max_evidence,
+            "max_contradictions": (
+                self.max_contradictions
+            ),
+            "max_prediction_history": (
+                self.max_prediction_history
+            ),
+            "records": [
+                record.to_dict()
+                for record in self._records.values()
+            ],
+        }
+
+
+# ============================================================================
+# SECTION 10 — COGNITIVE SELF-CHECK
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-free smoke tests.
+
+    These verify the core contract of the module without depending
+    on any other Vera subsystem.
+    """
+    results: dict[str, bool] = {}
+
+    monitor = MetacognitiveMonitor(
+        max_records=8,
+        max_assumptions=4,
+        max_evidence=4,
+        max_contradictions=4,
+        max_prediction_history=4,
+    )
+
+    record = monitor.register(
+        record_id="test-001",
+        process="reasoning",
+        subject="weather",
+        result="rain is likely",
+        confidence=0.70,
+        uncertainty=0.30,
+    )
+
+    results["registration"] = (
+        record.record_id == "test-001"
+    )
+
+    monitor.add_assumption(
+        "test-001",
+        "Atmospheric conditions remain stable.",
+        confidence=0.60,
+        source="reasoning",
+    )
+
+    results["assumption"] = (
+        len(record.assumptions) == 1
+    )
+
+    monitor.add_evidence(
+        "test-001",
+        source="weather_sensor",
+        evidence_type=EvidenceType.SENSOR,
+        confidence=0.90,
+    )
+
+    results["evidence"] = (
+        len(record.evidence) == 1
+    )
+
+    monitor.add_contradiction(
+        "test-001",
+        "Rain is likely.",
+        "Rain is unlikely.",
+        contradiction_type=ContradictionType.DIRECT,
+        severity=0.80,
+    )
+
+    results["contradiction"] = (
+        len(record.contradictions) == 1
+        and record.state
+        == CognitiveState.CONFLICTED
+    )
+
+    monitor.evaluate_prediction(
+        "test-001",
+        prediction="rain occurs",
+        expected_value=True,
+        observed_value=False,
+        outcome=PredictionOutcome.INCORRECT,
+        error=1.0,
+        confidence=0.90,
+    )
+
+    results["prediction_error"] = (
+        record.prediction_error > 0.0
+    )
+
+    results["review_priority"] = (
+        record.review_priority
+        in (
+            ReviewPriority.MEDIUM,
+            ReviewPriority.HIGH,
+            ReviewPriority.CRITICAL,
+        )
+    )
+
+    inspection = monitor.inspect("test-001")
+
+    results["inspection"] = (
+        inspection["record_id"] == "test-001"
+        and "review_score" in inspection
+        and "assumptions" in inspection
+        and "contradictions" in inspection
+    )
+
+    summary = monitor.summary()
+
+    results["summary"] = (
+        summary["records"] == 1
+        and summary["conflicted"] == 1
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 11 — MODULE EXECUTION
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "MetacognitiveMonitor self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print(
+        "MetacognitiveMonitor self-test passed."
+    )

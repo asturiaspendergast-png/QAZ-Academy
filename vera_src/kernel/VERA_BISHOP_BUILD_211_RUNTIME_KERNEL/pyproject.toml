@@ -1,0 +1,10 @@
+[project]
+name = "vera-cognitive-platform"
+version = "0.2.0"
+description = "Long-horizon, modular cognitive architecture scaffold for Vera"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
