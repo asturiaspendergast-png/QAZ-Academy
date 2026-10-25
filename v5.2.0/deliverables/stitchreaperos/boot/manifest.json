@@ -1,0 +1,148 @@
+{
+  "generator": "stitchreaperos.boot.frames",
+  "spec": {
+    "width": 1280,
+    "height": 720,
+    "title": "STITCHREAPEROS",
+    "subtitle": "GUILD KERNEL",
+    "version": "v0.1.0",
+    "stages": [
+      "FIRMWARE",
+      "KERNEL",
+      "VFS",
+      "SESSION",
+      "SHELL"
+    ],
+    "scanlines": true
+  },
+  "frames": [
+    {
+      "index": 0,
+      "file": "boot_000.png",
+      "progress": 0.0,
+      "stage": 0,
+      "prompt_visible": false,
+      "sha256": "3bee5d322068a73a01850caf7115e6f419f11b22e8b8ec022c69e9271ee49076"
+    },
+    {
+      "index": 1,
+      "file": "boot_001.png",
+      "progress": 0.0667,
+      "stage": 0,
+      "prompt_visible": false,
+      "sha256": "a04a244cac900ed552485f98122c63afc57714a2b502c85eda0726854cfafd02"
+    },
+    {
+      "index": 2,
+      "file": "boot_002.png",
+      "progress": 0.1333,
+      "stage": 0,
+      "prompt_visible": false,
+      "sha256": "920e9610e4ae8850b1c317bc437a499c63bed3a30909c0efef96163e963865c4"
+    },
+    {
+      "index": 3,
+      "file": "boot_003.png",
+      "progress": 0.2,
+      "stage": 1,
+      "prompt_visible": false,
+      "sha256": "a323f385ccc8f5d3dbdde86843d4dbe0669e114bf1ffda6b476a763eca03203a"
+    },
+    {
+      "index": 4,
+      "file": "boot_004.png",
+      "progress": 0.2667,
+      "stage": 1,
+      "prompt_visible": false,
+      "sha256": "07320b76a0a0a6e8306c433ddbf93994bbab844904f523e6f6c6fdd45b68bf30"
+    },
+    {
+      "index": 5,
+      "file": "boot_005.png",
+      "progress": 0.3333,
+      "stage": 1,
+      "prompt_visible": false,
+      "sha256": "39677f4ae55de9384ecfbaa2765cbde425b4d7c105fecb475543aa42b92faf5d"
+    },
+    {
+      "index": 6,
+      "file": "boot_006.png",
+      "progress": 0.4,
+      "stage": 2,
+      "prompt_visible": false,
+      "sha256": "a0108af20491f1484527e81c5d20be10d88228de926624afe1c8473246f72109"
+    },
+    {
+      "index": 7,
+      "file": "boot_007.png",
+      "progress": 0.4667,
+      "stage": 2,
+      "prompt_visible": false,
+      "sha256": "09d7310c3c128a85c9a90d5ef4c6a06d382ee900a303a7b8d5eaa53b9ad5c60d"
+    },
+    {
+      "index": 8,
+      "file": "boot_008.png",
+      "progress": 0.5333,
+      "stage": 2,
+      "prompt_visible": false,
+      "sha256": "9eacf1ba5f2e126c7ea38246f7d6a9c38c69e41f0ccde21e1db8de9c8bce019c"
+    },
+    {
+      "index": 9,
+      "file": "boot_009.png",
+      "progress": 0.6,
+      "stage": 3,
+      "prompt_visible": false,
+      "sha256": "9a1de6d45f35980ac7c4140f30e7927071638d8869413ad39c79aade114f4ec9"
+    },
+    {
+      "index": 10,
+      "file": "boot_010.png",
+      "progress": 0.6667,
+      "stage": 3,
+      "prompt_visible": false,
+      "sha256": "7a6029b7bc72c5e70e4b84d9dc700d88674016ba247da84794ec43be3c2816d4"
+    },
+    {
+      "index": 11,
+      "file": "boot_011.png",
+      "progress": 0.7333,
+      "stage": 3,
+      "prompt_visible": false,
+      "sha256": "aa3122b1f98e85a15b45254cf761f4e7cb32e1c0e047f9a7ffa4033b52ec3aa1"
+    },
+    {
+      "index": 12,
+      "file": "boot_012.png",
+      "progress": 0.8,
+      "stage": 4,
+      "prompt_visible": false,
+      "sha256": "3e31872c4483a340301142f3f6112623043d0a75bab31df9bf75a687b0005096"
+    },
+    {
+      "index": 13,
+      "file": "boot_013.png",
+      "progress": 0.8667,
+      "stage": 4,
+      "prompt_visible": false,
+      "sha256": "ce0b13b134ea7bf909e3db431439cb6b9bb3321ef7cdc249c5635bd8c5b76187"
+    },
+    {
+      "index": 14,
+      "file": "boot_014.png",
+      "progress": 0.9333,
+      "stage": 4,
+      "prompt_visible": false,
+      "sha256": "bf4a2fbc12915be9207afaa8e54d6c3aa2d9424e24374bebdd13c11b5a6046bc"
+    },
+    {
+      "index": 15,
+      "file": "boot_015.png",
+      "progress": 1.0,
+      "stage": 4,
+      "prompt_visible": true,
+      "sha256": "1db4ce7c3d7c9fb3291e2aa16230a64803fca34bf7c2a9612902c58d06950627"
+    }
+  ]
+}

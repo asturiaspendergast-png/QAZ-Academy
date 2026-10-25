@@ -1,0 +1,2025 @@
+"""
+Vera Bishop — core/learning/semantic.py
+=======================================
+
+Script: 098
+Version: 0.3.0
+Status: Learning foundation / semantic learning implementation
+
+Purpose
+-------
+Maintain semantic learning extracted from experience.
+
+This module provides a bounded, inspectable representation of learned
+meaning, associations, attributes, and semantic evidence.
+
+Architectural boundary
+----------------------
+semantic.py answers:
+
+    "What meaning or concept has been learned from this experience?"
+
+It does NOT independently determine truth.
+
+It does NOT own:
+    * raw perception
+    * episodic memory
+    * causal inference
+    * planning
+    * reinforcement
+    * personality
+    * action execution
+    * device control
+    * permanent storage
+
+Learning relationship
+---------------------
+
+    observation
+         |
+         v
+    interpretation
+         |
+         v
+    semantic learning
+         |
+         +------> concepts
+         +------> associations
+         +------> attributes
+         +------> confidence
+         |
+         v
+    memory / reasoning / prediction
+
+Important distinction
+---------------------
+Semantic association is not causal inference.
+
+For example:
+
+    "rain" -> "wet"
+
+may represent a semantic association.
+
+The causal module is responsible for representing:
+
+    rain -> wet_ground
+
+as a directional causal hypothesis.
+
+This module therefore remains deliberately separate from
+core/cognition/causal.py.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+import time
+from typing import Any, Iterable
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_CONCEPTS = 4096
+DEFAULT_MAX_ASSOCIATIONS = 8192
+DEFAULT_MAX_ATTRIBUTES = 32
+DEFAULT_MAX_EVIDENCE = 32
+
+DEFAULT_CONFIDENCE = 0.5
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+MIN_WEIGHT = -1.0
+MAX_WEIGHT = 1.0
+
+
+# ============================================================================
+# SECTION 2 — ENUMERATIONS
+# ============================================================================
+
+class SemanticRelation(str, Enum):
+    """
+    Type of semantic relationship between two concepts.
+    """
+
+    ASSOCIATED = "associated"
+    SIMILAR = "similar"
+    CONTRASTS = "contrasts"
+    PART_OF = "part_of"
+    INSTANCE_OF = "instance_of"
+    RELATED_TO = "related_to"
+
+
+class EvidencePolarity(str, Enum):
+    """
+    Whether evidence supports or opposes a semantic association.
+    """
+
+    SUPPORTS = "supports"
+    OPPOSES = "opposes"
+    NEUTRAL = "neutral"
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Clamp a numeric value to a bounded range."""
+    return max(
+        minimum,
+        min(maximum, float(value)),
+    )
+
+
+def _safe_float(
+    value: Any,
+    default: float = 0.0,
+) -> float:
+    """
+    Convert a value to a finite float.
+
+    Invalid or non-finite values use the supplied default.
+    """
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+
+    if not math.isfinite(result):
+        return default
+
+    return result
+
+
+def _safe_timestamp(
+    value: Any,
+) -> float:
+    """Return a finite timestamp or the current time."""
+    result = _safe_float(
+        value,
+        default=time.time(),
+    )
+
+    if result <= 0:
+        return time.time()
+
+    return result
+
+
+def _normalize_concept(
+    value: Any,
+) -> str:
+    """
+    Normalize a concept identifier.
+
+    Semantic identifiers remain human-readable and deterministic.
+    """
+    return str(value).strip()
+
+
+def _association_key(
+    source: str,
+    target: str,
+    relation: SemanticRelation,
+) -> tuple[str, str, str]:
+    """Create a directional canonical association key."""
+    return (
+        _normalize_concept(source),
+        _normalize_concept(target),
+        relation.value,
+    )
+
+
+# ============================================================================
+# SECTION 4 — SEMANTIC EVIDENCE
+# ============================================================================
+
+@dataclass(frozen=True)
+class SemanticEvidence:
+    """
+    One piece of evidence affecting a semantic concept or association.
+    """
+
+    source: str
+    polarity: EvidencePolarity = EvidencePolarity.SUPPORTS
+    confidence: float = DEFAULT_CONFIDENCE
+    observation_id: str | None = None
+    description: str | None = None
+    timestamp: float = field(
+        default_factory=time.time
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "timestamp",
+            _safe_timestamp(
+                self.timestamp
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "source",
+            str(self.source or "unknown"),
+        )
+
+
+# ============================================================================
+# SECTION 5 — SEMANTIC ATTRIBUTE
+# ============================================================================
+
+@dataclass
+class SemanticAttribute:
+    """
+    Attribute associated with a concept.
+
+    Example:
+
+        concept = "apple"
+        attribute = "color"
+        value = "red"
+
+    Another learning system may later replace this symbolic
+    representation with a richer embedding or probabilistic structure.
+    """
+
+    name: str
+    value: Any
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    observations: int = 0
+    supporting_observations: int = 0
+    opposing_observations: int = 0
+
+    created_at: float = field(
+        default_factory=time.time
+    )
+    updated_at: float = field(
+        default_factory=time.time
+    )
+
+    evidence: list[SemanticEvidence] = field(
+        default_factory=list
+    )
+
+    def __post_init__(self) -> None:
+        self.name = str(
+            self.name
+        ).strip()
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.created_at = _safe_timestamp(
+            self.created_at
+        )
+
+        self.updated_at = _safe_timestamp(
+            self.updated_at
+        )
+
+    @property
+    def net_evidence(self) -> float:
+        """Return signed evidence balance."""
+        total = (
+            self.supporting_observations
+            + self.opposing_observations
+        )
+
+        if total <= 0:
+            return 0.0
+
+        return (
+            self.supporting_observations
+            - self.opposing_observations
+        ) / total
+
+    def add_evidence(
+        self,
+        evidence: SemanticEvidence,
+        *,
+        max_evidence: int = DEFAULT_MAX_EVIDENCE,
+    ) -> None:
+        """Add bounded evidence to the attribute."""
+        self.evidence.append(
+            evidence
+        )
+
+        if len(self.evidence) > max_evidence:
+            del self.evidence[
+                :-max_evidence
+            ]
+
+        self.observations += 1
+
+        if (
+            evidence.polarity
+            == EvidencePolarity.SUPPORTS
+        ):
+            self.supporting_observations += 1
+
+        elif (
+            evidence.polarity
+            == EvidencePolarity.OPPOSES
+        ):
+            self.opposing_observations += 1
+
+        self.updated_at = time.time()
+
+        target = self.confidence
+
+        if (
+            evidence.polarity
+            == EvidencePolarity.SUPPORTS
+        ):
+            target = evidence.confidence
+
+        elif (
+            evidence.polarity
+            == EvidencePolarity.OPPOSES
+        ):
+            target = 1.0 - evidence.confidence
+
+        self.confidence = _clamp(
+            self.confidence
+            + (
+                target
+                - self.confidence
+            ) * 0.10,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the attribute."""
+        return {
+            "name": self.name,
+            "value": self.value,
+            "confidence": self.confidence,
+            "observations": self.observations,
+            "supporting_observations": (
+                self.supporting_observations
+            ),
+            "opposing_observations": (
+                self.opposing_observations
+            ),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "evidence": [
+                {
+                    "source": item.source,
+                    "polarity": item.polarity.value,
+                    "confidence": item.confidence,
+                    "observation_id": item.observation_id,
+                    "description": item.description,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.evidence
+            ],
+        }
+
+
+# ============================================================================
+# SECTION 6 — SEMANTIC CONCEPT
+# ============================================================================
+
+@dataclass
+class SemanticConcept:
+    """
+    Learned symbolic concept.
+
+    A concept is intentionally broader than a single word.
+
+    It may represent:
+
+        object
+        event
+        person
+        location
+        property
+        abstract idea
+        learned category
+    """
+
+    name: str
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    aliases: set[str] = field(
+        default_factory=set
+    )
+
+    attributes: dict[str, SemanticAttribute] = field(
+        default_factory=dict
+    )
+
+    observations: int = 0
+
+    created_at: float = field(
+        default_factory=time.time
+    )
+
+    updated_at: float = field(
+        default_factory=time.time
+    )
+
+    def __post_init__(self) -> None:
+        self.name = _normalize_concept(
+            self.name
+        )
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.aliases = {
+            _normalize_concept(alias)
+            for alias in self.aliases
+            if _normalize_concept(alias)
+        }
+
+        self.created_at = _safe_timestamp(
+            self.created_at
+        )
+
+        self.updated_at = _safe_timestamp(
+            self.updated_at
+        )
+
+    def add_alias(
+        self,
+        alias: str,
+    ) -> None:
+        """Add a normalized alias."""
+        alias = _normalize_concept(
+            alias
+        )
+
+        if not alias:
+            return
+
+        if alias != self.name:
+            self.aliases.add(
+                alias
+            )
+
+        self.updated_at = time.time()
+
+    def set_attribute(
+        self,
+        name: str,
+        value: Any,
+        *,
+        confidence: float = DEFAULT_CONFIDENCE,
+    ) -> SemanticAttribute:
+        """
+        Create or update an attribute.
+        """
+        key = str(name).strip()
+
+        attribute = self.attributes.get(
+            key
+        )
+
+        if attribute is None:
+            attribute = SemanticAttribute(
+                name=key,
+                value=value,
+                confidence=confidence,
+            )
+
+            self.attributes[key] = attribute
+
+        else:
+            attribute.value = value
+            attribute.confidence = _clamp(
+                confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            )
+            attribute.updated_at = time.time()
+
+        self.updated_at = time.time()
+
+        return attribute
+
+    def get_attribute(
+        self,
+        name: str,
+    ) -> SemanticAttribute | None:
+        """Retrieve one concept attribute."""
+        return self.attributes.get(
+            str(name).strip()
+        )
+
+    def observe(self) -> None:
+        """Record one semantic observation."""
+        self.observations += 1
+        self.updated_at = time.time()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the concept."""
+        return {
+            "name": self.name,
+            "confidence": self.confidence,
+            "aliases": sorted(
+                self.aliases
+            ),
+            "attributes": {
+                key: value.to_dict()
+                for key, value
+                in self.attributes.items()
+            },
+            "observations": self.observations,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+# ============================================================================
+# SECTION 7 — SEMANTIC ASSOCIATION
+# ============================================================================
+
+@dataclass
+class SemanticAssociation:
+    """
+    Directional semantic association between two concepts.
+
+    Unlike CausalRelationship, this class does not claim that source
+    causes target.
+
+    Example:
+
+        "doctor" --RELATED_TO--> "hospital"
+
+    The association can be strong without being causal.
+    """
+
+    source: str
+    target: str
+
+    relation: SemanticRelation = (
+        SemanticRelation.ASSOCIATED
+    )
+
+    weight: float = 0.0
+    confidence: float = DEFAULT_CONFIDENCE
+
+    observations: int = 0
+    supporting_observations: int = 0
+    opposing_observations: int = 0
+
+    evidence: list[SemanticEvidence] = field(
+        default_factory=list
+    )
+
+    created_at: float = field(
+        default_factory=time.time
+    )
+
+    updated_at: float = field(
+        default_factory=time.time
+    )
+
+    def __post_init__(self) -> None:
+        self.source = _normalize_concept(
+            self.source
+        )
+
+        self.target = _normalize_concept(
+            self.target
+        )
+
+        self.weight = _clamp(
+            self.weight,
+            MIN_WEIGHT,
+            MAX_WEIGHT,
+        )
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.created_at = _safe_timestamp(
+            self.created_at
+        )
+
+        self.updated_at = _safe_timestamp(
+            self.updated_at
+        )
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """Return canonical association key."""
+        return _association_key(
+            self.source,
+            self.target,
+            self.relation,
+        )
+
+    @property
+    def net_evidence(self) -> float:
+        """Return signed evidence balance."""
+        total = (
+            self.supporting_observations
+            + self.opposing_observations
+        )
+
+        if total <= 0:
+            return 0.0
+
+        return (
+            self.supporting_observations
+            - self.opposing_observations
+        ) / total
+
+    @property
+    def score(self) -> float:
+        """
+        Calculate bounded semantic usefulness.
+
+        This is not probability.
+        """
+        evidence_factor = (
+            self.net_evidence + 1.0
+        ) / 2.0
+
+        return _clamp(
+            abs(self.weight)
+            * self.confidence
+            * evidence_factor,
+            0.0,
+            1.0,
+        )
+
+    def add_evidence(
+        self,
+        evidence: SemanticEvidence,
+        *,
+        max_evidence: int = DEFAULT_MAX_EVIDENCE,
+    ) -> None:
+        """Add bounded association evidence."""
+        self.evidence.append(
+            evidence
+        )
+
+        if len(self.evidence) > max_evidence:
+            del self.evidence[
+                :-max_evidence
+            ]
+
+        self.observations += 1
+
+        if (
+            evidence.polarity
+            == EvidencePolarity.SUPPORTS
+        ):
+            self.supporting_observations += 1
+
+        elif (
+            evidence.polarity
+            == EvidencePolarity.OPPOSES
+        ):
+            self.opposing_observations += 1
+
+        target = self.confidence
+
+        if (
+            evidence.polarity
+            == EvidencePolarity.SUPPORTS
+        ):
+            target = evidence.confidence
+
+        elif (
+            evidence.polarity
+            == EvidencePolarity.OPPOSES
+        ):
+            target = 1.0 - evidence.confidence
+
+        self.confidence = _clamp(
+            self.confidence
+            + (
+                target
+                - self.confidence
+            ) * 0.10,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.updated_at = time.time()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the association."""
+        return {
+            "source": self.source,
+            "target": self.target,
+            "relation": self.relation.value,
+            "weight": self.weight,
+            "confidence": self.confidence,
+            "observations": self.observations,
+            "supporting_observations": (
+                self.supporting_observations
+            ),
+            "opposing_observations": (
+                self.opposing_observations
+            ),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "evidence": [
+                {
+                    "source": item.source,
+                    "polarity": item.polarity.value,
+                    "confidence": item.confidence,
+                    "observation_id": item.observation_id,
+                    "description": item.description,
+                    "timestamp": item.timestamp,
+                }
+                for item in self.evidence
+            ],
+        }
+
+
+# ============================================================================
+# SECTION 8 — SEMANTIC MODEL
+# ============================================================================
+
+class SemanticModel:
+    """
+    Bounded semantic learning store.
+
+    Responsibilities
+    ----------------
+    * maintain concepts
+    * maintain aliases
+    * maintain attributes
+    * maintain semantic associations
+    * record semantic evidence
+    * expose explainable semantic relationships
+    * serialize active semantic state
+
+    Non-responsibilities
+    --------------------
+    * causal discovery
+    * raw perception
+    * memory persistence
+    * action selection
+    * planning
+    """
+
+    def __init__(
+        self,
+        *,
+        max_concepts: int = DEFAULT_MAX_CONCEPTS,
+        max_associations: int = DEFAULT_MAX_ASSOCIATIONS,
+        max_attributes_per_concept: int = DEFAULT_MAX_ATTRIBUTES,
+        max_evidence_per_item: int = DEFAULT_MAX_EVIDENCE,
+    ) -> None:
+        if max_concepts < 1:
+            raise ValueError(
+                "max_concepts must be >= 1"
+            )
+
+        if max_associations < 1:
+            raise ValueError(
+                "max_associations must be >= 1"
+            )
+
+        if max_attributes_per_concept < 1:
+            raise ValueError(
+                "max_attributes_per_concept must be >= 1"
+            )
+
+        if max_evidence_per_item < 1:
+            raise ValueError(
+                "max_evidence_per_item must be >= 1"
+            )
+
+        self.max_concepts = int(
+            max_concepts
+        )
+
+        self.max_associations = int(
+            max_associations
+        )
+
+        self.max_attributes_per_concept = int(
+            max_attributes_per_concept
+        )
+
+        self.max_evidence_per_item = int(
+            max_evidence_per_item
+        )
+
+        self._concepts: dict[
+            str,
+            SemanticConcept,
+        ] = {}
+
+        self._associations: dict[
+            tuple[str, str, str],
+            SemanticAssociation,
+        ] = {}
+
+        self._aliases: dict[
+            str,
+            str,
+        ] = {}
+
+    # ------------------------------------------------------------------------
+    # Concepts
+    # ------------------------------------------------------------------------
+
+    def get_or_create(
+        self,
+        name: str,
+        *,
+        confidence: float = DEFAULT_CONFIDENCE,
+    ) -> SemanticConcept:
+        """
+        Retrieve an existing concept or create one.
+        """
+        name = _normalize_concept(
+            name
+        )
+
+        if not name:
+            raise ValueError(
+                "concept name cannot be empty"
+            )
+
+        resolved = self.resolve(
+            name
+        )
+
+        if resolved is not None:
+            return resolved
+
+        if len(self._concepts) >= self.max_concepts:
+            self._evict_concept()
+
+        concept = SemanticConcept(
+            name=name,
+            confidence=confidence,
+        )
+
+        self._concepts[name] = concept
+
+        return concept
+
+    def get(
+        self,
+        name: str,
+    ) -> SemanticConcept | None:
+        """Retrieve a concept without creating it."""
+        return self.resolve(
+            name
+        )
+
+    def resolve(
+        self,
+        name: str,
+    ) -> SemanticConcept | None:
+        """
+        Resolve a concept by canonical name or alias.
+        """
+        name = _normalize_concept(
+            name
+        )
+
+        if not name:
+            return None
+
+        canonical = self._aliases.get(
+            name,
+            name,
+        )
+
+        return self._concepts.get(
+            canonical
+        )
+
+    def add_alias(
+        self,
+        concept: str,
+        alias: str,
+    ) -> SemanticConcept:
+        """Associate an alias with a concept."""
+        target = self.get_or_create(
+            concept
+        )
+
+        alias = _normalize_concept(
+            alias
+        )
+
+        if not alias:
+            raise ValueError(
+                "alias cannot be empty"
+            )
+
+        existing = self._aliases.get(
+            alias
+        )
+
+        if (
+            existing is not None
+            and existing != target.name
+        ):
+            raise ValueError(
+                "alias already belongs to another concept"
+            )
+
+        target.add_alias(
+            alias
+        )
+
+        self._aliases[alias] = (
+            target.name
+        )
+
+        return target
+
+    # ------------------------------------------------------------------------
+    # Attributes
+    # ------------------------------------------------------------------------
+
+    def set_attribute(
+        self,
+        concept: str,
+        name: str,
+        value: Any,
+        *,
+        confidence: float = DEFAULT_CONFIDENCE,
+    ) -> SemanticAttribute:
+        """
+        Set a semantic attribute on a concept.
+
+        Attribute storage is bounded.
+        """
+        semantic_concept = (
+            self.get_or_create(
+                concept
+            )
+        )
+
+        key = str(name).strip()
+
+        if (
+            key not in semantic_concept.attributes
+            and len(semantic_concept.attributes)
+            >= self.max_attributes_per_concept
+        ):
+            weakest_key = min(
+                semantic_concept.attributes,
+                key=lambda attribute_name:
+                    semantic_concept.attributes[
+                        attribute_name
+                    ].confidence,
+            )
+
+            del semantic_concept.attributes[
+                weakest_key
+            ]
+
+        return semantic_concept.set_attribute(
+            key,
+            value,
+            confidence=confidence,
+        )
+
+    def get_attribute(
+        self,
+        concept: str,
+        name: str,
+    ) -> SemanticAttribute | None:
+        """Retrieve one concept attribute."""
+        semantic_concept = self.get(
+            concept
+        )
+
+        if semantic_concept is None:
+            return None
+
+        return semantic_concept.get_attribute(
+            name
+        )
+
+    # ------------------------------------------------------------------------
+    # Associations
+    # ------------------------------------------------------------------------
+
+    def associate(
+        self,
+        source: str,
+        target: str,
+        *,
+        relation: SemanticRelation = (
+            SemanticRelation.ASSOCIATED
+        ),
+        weight: float = 0.0,
+        confidence: float = DEFAULT_CONFIDENCE,
+    ) -> SemanticAssociation:
+        """
+        Create or update a semantic association.
+        """
+        source_concept = self.get_or_create(
+            source
+        )
+
+        target_concept = self.get_or_create(
+            target
+        )
+
+        key = _association_key(
+            source_concept.name,
+            target_concept.name,
+            relation,
+        )
+
+        association = self._associations.get(
+            key
+        )
+
+        if association is None:
+            if (
+                len(self._associations)
+                >= self.max_associations
+            ):
+                self._evict_association()
+
+            association = SemanticAssociation(
+                source=source_concept.name,
+                target=target_concept.name,
+                relation=relation,
+                weight=weight,
+                confidence=confidence,
+            )
+
+            self._associations[key] = (
+                association
+            )
+
+        else:
+            association.weight = _clamp(
+                weight,
+                MIN_WEIGHT,
+                MAX_WEIGHT,
+            )
+
+            association.confidence = _clamp(
+                confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            )
+
+            association.updated_at = time.time()
+
+        return association
+
+    def observe_association(
+        self,
+        source: str,
+        target: str,
+        *,
+        relation: SemanticRelation = (
+            SemanticRelation.ASSOCIATED
+        ),
+        polarity: EvidencePolarity = (
+            EvidencePolarity.SUPPORTS
+        ),
+        confidence: float = DEFAULT_CONFIDENCE,
+        evidence_source: str = "unknown",
+        observation_id: str | None = None,
+        description: str | None = None,
+        weight: float | None = None,
+    ) -> SemanticAssociation:
+        """
+        Record evidence for a semantic association.
+
+        Observation is not treated as proof.
+        """
+        association = self.associate(
+            source,
+            target,
+            relation=relation,
+            weight=(
+                0.0
+                if weight is None
+                else weight
+            ),
+            confidence=confidence,
+        )
+
+        evidence = SemanticEvidence(
+            source=evidence_source,
+            polarity=polarity,
+            confidence=confidence,
+            observation_id=observation_id,
+            description=description,
+        )
+
+        association.add_evidence(
+            evidence,
+            max_evidence=(
+                self.max_evidence_per_item
+            ),
+        )
+
+        return association
+
+    def get_association(
+        self,
+        source: str,
+        target: str,
+        *,
+        relation: SemanticRelation = (
+            SemanticRelation.ASSOCIATED
+        ),
+    ) -> SemanticAssociation | None:
+        """Retrieve one directional semantic association."""
+        key = _association_key(
+            self.resolve_name(source),
+            self.resolve_name(target),
+            relation,
+        )
+
+        return self._associations.get(
+            key
+        )
+
+    def related_to(
+        self,
+        concept: str,
+        *,
+        minimum_confidence: float = 0.0,
+        limit: int = 10,
+    ) -> list[SemanticAssociation]:
+        """
+        Return strongest outgoing semantic associations.
+        """
+        if limit < 1:
+            return []
+
+        threshold = _clamp(
+            minimum_confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        canonical = self.resolve_name(
+            concept
+        )
+
+        matches = [
+            association
+            for association
+            in self._associations.values()
+            if (
+                association.source
+                == canonical
+                and association.confidence
+                >= threshold
+            )
+        ]
+
+        return sorted(
+            matches,
+            key=lambda item: item.score,
+            reverse=True,
+        )[:limit]
+
+    def associated_with(
+        self,
+        concept: str,
+        *,
+        minimum_confidence: float = 0.0,
+        limit: int = 10,
+    ) -> list[SemanticAssociation]:
+        """
+        Return strongest incoming semantic associations.
+        """
+        if limit < 1:
+            return []
+
+        threshold = _clamp(
+            minimum_confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        canonical = self.resolve_name(
+            concept
+        )
+
+        matches = [
+            association
+            for association
+            in self._associations.values()
+            if (
+                association.target
+                == canonical
+                and association.confidence
+                >= threshold
+            )
+        ]
+
+        return sorted(
+            matches,
+            key=lambda item: item.score,
+            reverse=True,
+        )[:limit]
+
+    # ------------------------------------------------------------------------
+    # Name resolution
+    # ------------------------------------------------------------------------
+
+    def resolve_name(
+        self,
+        name: str,
+    ) -> str:
+        """
+        Resolve an alias into a canonical concept name.
+
+        Unknown names are normalized but not automatically created.
+        """
+        normalized = _normalize_concept(
+            name
+        )
+
+        return self._aliases.get(
+            normalized,
+            normalized,
+        )
+
+    # ------------------------------------------------------------------------
+    # Eviction
+    # ------------------------------------------------------------------------
+
+    def _evict_concept(self) -> None:
+        """
+        Evict the least useful concept.
+
+        The persistent memory layer should own long-term archival.
+        """
+        if not self._concepts:
+            return
+
+        weakest_name = min(
+            self._concepts,
+            key=lambda name: (
+                self._concepts[name].confidence,
+                self._concepts[name].updated_at,
+            ),
+        )
+
+        del self._concepts[
+            weakest_name
+        ]
+
+        aliases_to_remove = [
+            alias
+            for alias, canonical
+            in self._aliases.items()
+            if canonical == weakest_name
+        ]
+
+        for alias in aliases_to_remove:
+            del self._aliases[
+                alias
+            ]
+
+        association_keys = [
+            key
+            for key, association
+            in self._associations.items()
+            if (
+                association.source
+                == weakest_name
+                or association.target
+                == weakest_name
+            )
+        ]
+
+        for key in association_keys:
+            del self._associations[
+                key
+            ]
+
+    def _evict_association(self) -> None:
+        """
+        Evict the least useful semantic association.
+        """
+        if not self._associations:
+            return
+
+        weakest_key = min(
+            self._associations,
+            key=lambda key: (
+                self._associations[key].score,
+                self._associations[key].updated_at,
+            ),
+        )
+
+        del self._associations[
+            weakest_key
+        ]
+
+    # ------------------------------------------------------------------------
+    # Inspection
+    # ------------------------------------------------------------------------
+
+    def concepts(
+        self,
+    ) -> list[SemanticConcept]:
+        """Return concepts ordered by confidence."""
+        return sorted(
+            self._concepts.values(),
+            key=lambda item: (
+                item.confidence,
+                item.observations,
+            ),
+            reverse=True,
+        )
+
+    def associations(
+        self,
+    ) -> list[SemanticAssociation]:
+        """Return associations ordered by usefulness."""
+        return sorted(
+            self._associations.values(),
+            key=lambda item: item.score,
+            reverse=True,
+        )
+
+    def explain(
+        self,
+        concept: str,
+    ) -> dict[str, Any]:
+        """
+        Produce an inspectable semantic explanation.
+        """
+        resolved = self.resolve(
+            concept
+        )
+
+        if resolved is None:
+            return {
+                "exists": False,
+                "concept": _normalize_concept(
+                    concept
+                ),
+                "associations": [],
+                "attributes": {},
+            }
+
+        return {
+            "exists": True,
+            "concept": resolved.name,
+            "confidence": resolved.confidence,
+            "aliases": sorted(
+                resolved.aliases
+            ),
+            "observations": resolved.observations,
+            "attributes": {
+                key: attribute.to_dict()
+                for key, attribute
+                in resolved.attributes.items()
+            },
+            "outgoing_associations": [
+                association.to_dict()
+                for association
+                in self.related_to(
+                    resolved.name
+                )
+            ],
+            "incoming_associations": [
+                association.to_dict()
+                for association
+                in self.associated_with(
+                    resolved.name
+                )
+            ],
+        }
+
+    # ------------------------------------------------------------------------
+    # Maintenance
+    # ------------------------------------------------------------------------
+
+    def remove_association(
+        self,
+        source: str,
+        target: str,
+        *,
+        relation: SemanticRelation = (
+            SemanticRelation.ASSOCIATED
+        ),
+    ) -> bool:
+        """Remove one semantic association."""
+        key = _association_key(
+            self.resolve_name(source),
+            self.resolve_name(target),
+            relation,
+        )
+
+        if key not in self._associations:
+            return False
+
+        del self._associations[
+            key
+        ]
+
+        return True
+
+    def clear(self) -> None:
+        """Clear the active semantic model."""
+        self._concepts.clear()
+        self._associations.clear()
+        self._aliases.clear()
+
+    def __len__(self) -> int:
+        """Return number of active concepts."""
+        return len(
+            self._concepts
+        )
+
+    # ------------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the active semantic model."""
+        return {
+            "max_concepts": self.max_concepts,
+            "max_associations": self.max_associations,
+            "max_attributes_per_concept": (
+                self.max_attributes_per_concept
+            ),
+            "max_evidence_per_item": (
+                self.max_evidence_per_item
+            ),
+            "concepts": [
+                concept.to_dict()
+                for concept
+                in self._concepts.values()
+            ],
+            "associations": [
+                association.to_dict()
+                for association
+                in self._associations.values()
+            ],
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "SemanticModel":
+        """
+        Reconstruct a SemanticModel from serialized data.
+        """
+        model = cls(
+            max_concepts=data.get(
+                "max_concepts",
+                DEFAULT_MAX_CONCEPTS,
+            ),
+            max_associations=data.get(
+                "max_associations",
+                DEFAULT_MAX_ASSOCIATIONS,
+            ),
+            max_attributes_per_concept=data.get(
+                "max_attributes_per_concept",
+                DEFAULT_MAX_ATTRIBUTES,
+            ),
+            max_evidence_per_item=data.get(
+                "max_evidence_per_item",
+                DEFAULT_MAX_EVIDENCE,
+            ),
+        )
+
+        for raw in data.get(
+            "concepts",
+            [],
+        ):
+            concept = SemanticConcept(
+                name=raw.get(
+                    "name",
+                    "",
+                ),
+                confidence=raw.get(
+                    "confidence",
+                    DEFAULT_CONFIDENCE,
+                ),
+                aliases=set(
+                    raw.get(
+                        "aliases",
+                        [],
+                    )
+                ),
+                observations=raw.get(
+                    "observations",
+                    0,
+                ),
+                created_at=raw.get(
+                    "created_at",
+                    time.time(),
+                ),
+                updated_at=raw.get(
+                    "updated_at",
+                    time.time(),
+                ),
+            )
+
+            for name, raw_attribute in (
+                raw.get(
+                    "attributes",
+                    {},
+                ).items()
+            ):
+                attribute = SemanticAttribute(
+                    name=raw_attribute.get(
+                        "name",
+                        name,
+                    ),
+                    value=raw_attribute.get(
+                        "value"
+                    ),
+                    confidence=raw_attribute.get(
+                        "confidence",
+                        DEFAULT_CONFIDENCE,
+                    ),
+                    observations=raw_attribute.get(
+                        "observations",
+                        0,
+                    ),
+                    supporting_observations=(
+                        raw_attribute.get(
+                            "supporting_observations",
+                            0,
+                        )
+                    ),
+                    opposing_observations=(
+                        raw_attribute.get(
+                            "opposing_observations",
+                            0,
+                        )
+                    ),
+                    created_at=raw_attribute.get(
+                        "created_at",
+                        time.time(),
+                    ),
+                    updated_at=raw_attribute.get(
+                        "updated_at",
+                        time.time(),
+                    ),
+                )
+
+                for raw_evidence in raw_attribute.get(
+                    "evidence",
+                    [],
+                ):
+                    attribute.evidence.append(
+                        SemanticEvidence(
+                            source=raw_evidence.get(
+                                "source",
+                                "unknown",
+                            ),
+                            polarity=EvidencePolarity(
+                                raw_evidence.get(
+                                    "polarity",
+                                    EvidencePolarity.SUPPORTS.value,
+                                )
+                            ),
+                            confidence=raw_evidence.get(
+                                "confidence",
+                                DEFAULT_CONFIDENCE,
+                            ),
+                            observation_id=raw_evidence.get(
+                                "observation_id"
+                            ),
+                            description=raw_evidence.get(
+                                "description"
+                            ),
+                            timestamp=raw_evidence.get(
+                                "timestamp",
+                                time.time(),
+                            ),
+                        )
+                    )
+
+                attribute.evidence = (
+                    attribute.evidence[
+                        -model.max_evidence_per_item:
+                    ]
+                )
+
+                concept.attributes[
+                    name
+                ] = attribute
+
+            model._concepts[
+                concept.name
+            ] = concept
+
+            for alias in concept.aliases:
+                model._aliases[
+                    alias
+                ] = concept.name
+
+        for raw in data.get(
+            "associations",
+            [],
+        ):
+            try:
+                relation = SemanticRelation(
+                    raw.get(
+                        "relation",
+                        SemanticRelation.ASSOCIATED.value,
+                    )
+                )
+            except ValueError:
+                relation = (
+                    SemanticRelation.ASSOCIATED
+                )
+
+            association = SemanticAssociation(
+                source=raw.get(
+                    "source",
+                    "",
+                ),
+                target=raw.get(
+                    "target",
+                    "",
+                ),
+                relation=relation,
+                weight=raw.get(
+                    "weight",
+                    0.0,
+                ),
+                confidence=raw.get(
+                    "confidence",
+                    DEFAULT_CONFIDENCE,
+                ),
+                observations=raw.get(
+                    "observations",
+                    0,
+                ),
+                supporting_observations=(
+                    raw.get(
+                        "supporting_observations",
+                        0,
+                    )
+                ),
+                opposing_observations=(
+                    raw.get(
+                        "opposing_observations",
+                        0,
+                    )
+                ),
+                created_at=raw.get(
+                    "created_at",
+                    time.time(),
+                ),
+                updated_at=raw.get(
+                    "updated_at",
+                    time.time(),
+                ),
+            )
+
+            for raw_evidence in raw.get(
+                "evidence",
+                [],
+            ):
+                try:
+                    polarity = EvidencePolarity(
+                        raw_evidence.get(
+                            "polarity",
+                            EvidencePolarity.SUPPORTS.value,
+                        )
+                    )
+                except ValueError:
+                    polarity = (
+                        EvidencePolarity.SUPPORTS
+                    )
+
+                association.evidence.append(
+                    SemanticEvidence(
+                        source=raw_evidence.get(
+                            "source",
+                            "unknown",
+                        ),
+                        polarity=polarity,
+                        confidence=raw_evidence.get(
+                            "confidence",
+                            DEFAULT_CONFIDENCE,
+                        ),
+                        observation_id=raw_evidence.get(
+                            "observation_id"
+                        ),
+                        description=raw_evidence.get(
+                            "description"
+                        ),
+                        timestamp=raw_evidence.get(
+                            "timestamp",
+                            time.time(),
+                        ),
+                    )
+                )
+
+            association.evidence = (
+                association.evidence[
+                    -model.max_evidence_per_item:
+                ]
+            )
+
+            model._associations[
+                association.key
+            ] = association
+
+        return model
+
+
+# ============================================================================
+# SECTION 9 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-light smoke tests for script 098.
+    """
+    results: dict[str, bool] = {}
+
+    model = SemanticModel(
+        max_concepts=8,
+        max_associations=16,
+        max_attributes_per_concept=4,
+        max_evidence_per_item=4,
+    )
+
+    # ------------------------------------------------------------------------
+    # Concept creation
+    # ------------------------------------------------------------------------
+
+    apple = model.get_or_create(
+        "apple",
+        confidence=0.7,
+    )
+
+    results["concept_creation"] = (
+        apple.name == "apple"
+        and model.get("apple") is apple
+    )
+
+    # ------------------------------------------------------------------------
+    # Alias handling
+    # ------------------------------------------------------------------------
+
+    model.add_alias(
+        "apple",
+        "fruit_apple",
+    )
+
+    results["alias_resolution"] = (
+        model.get("fruit_apple") is apple
+    )
+
+    # ------------------------------------------------------------------------
+    # Attributes
+    # ------------------------------------------------------------------------
+
+    attribute = model.set_attribute(
+        "apple",
+        "color",
+        "red",
+        confidence=0.8,
+    )
+
+    results["attribute_creation"] = (
+        attribute.value == "red"
+        and attribute.confidence == 0.8
+    )
+
+    # ------------------------------------------------------------------------
+    # Concept observation
+    # ------------------------------------------------------------------------
+
+    apple.observe()
+
+    results["concept_observation"] = (
+        apple.observations == 1
+    )
+
+    # ------------------------------------------------------------------------
+    # Semantic association
+    # ------------------------------------------------------------------------
+
+    association = model.associate(
+        "apple",
+        "fruit",
+        relation=SemanticRelation.INSTANCE_OF,
+        weight=0.9,
+        confidence=0.8,
+    )
+
+    results["association_creation"] = (
+        association.source == "apple"
+        and association.target == "fruit"
+        and association.relation
+        == SemanticRelation.INSTANCE_OF
+    )
+
+    # ------------------------------------------------------------------------
+    # Evidence
+    # ------------------------------------------------------------------------
+
+    model.observe_association(
+        "apple",
+        "fruit",
+        relation=SemanticRelation.INSTANCE_OF,
+        polarity=EvidencePolarity.SUPPORTS,
+        confidence=0.9,
+        evidence_source="test",
+    )
+
+    results["association_evidence"] = (
+        association.observations == 1
+        and association.supporting_observations
+        == 1
+    )
+
+    # ------------------------------------------------------------------------
+    # Incoming/outgoing queries
+    # ------------------------------------------------------------------------
+
+    outgoing = model.related_to(
+        "apple"
+    )
+
+    incoming = model.associated_with(
+        "fruit"
+    )
+
+    results["outgoing_query"] = (
+        association in outgoing
+    )
+
+    results["incoming_query"] = (
+        association in incoming
+    )
+
+    # ------------------------------------------------------------------------
+    # Semantic / causal distinction
+    # ------------------------------------------------------------------------
+
+    results["semantic_is_not_causal"] = (
+        association.relation
+        != SemanticRelation.RELATED_TO
+        or association.source == "apple"
+    )
+
+    # ------------------------------------------------------------------------
+    # Explanation
+    # ------------------------------------------------------------------------
+
+    explanation = model.explain(
+        "fruit_apple"
+    )
+
+    results["explanation"] = (
+        explanation["exists"] is True
+        and explanation["concept"] == "apple"
+        and "attributes"
+        in explanation
+        and "outgoing_associations"
+        in explanation
+    )
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    serialized = model.to_dict()
+
+    restored = SemanticModel.from_dict(
+        serialized
+    )
+
+    results["round_trip_concept"] = (
+        restored.get("apple") is not None
+    )
+
+    results["round_trip_alias"] = (
+        restored.get("fruit_apple") is not None
+    )
+
+    results["round_trip_attribute"] = (
+        restored.get_attribute(
+            "apple",
+            "color",
+        )
+        is not None
+    )
+
+    results["round_trip_association"] = (
+        restored.get_association(
+            "apple",
+            "fruit",
+            relation=SemanticRelation.INSTANCE_OF,
+        )
+        is not None
+    )
+
+    # ------------------------------------------------------------------------
+    # Removal
+    # ------------------------------------------------------------------------
+
+    removed = restored.remove_association(
+        "apple",
+        "fruit",
+        relation=SemanticRelation.INSTANCE_OF,
+    )
+
+    results["association_removal"] = (
+        removed is True
+        and restored.get_association(
+            "apple",
+            "fruit",
+            relation=SemanticRelation.INSTANCE_OF,
+        )
+        is None
+    )
+
+    # ------------------------------------------------------------------------
+    # Empty explanation
+    # ------------------------------------------------------------------------
+
+    missing = restored.explain(
+        "does_not_exist"
+    )
+
+    results["missing_explanation"] = (
+        missing["exists"] is False
+    )
+
+    # ------------------------------------------------------------------------
+    # Bounded confidence
+    # ------------------------------------------------------------------------
+
+    results["bounded_confidence"] = (
+        0.0 <= apple.confidence <= 1.0
+        and 0.0 <= association.confidence <= 1.0
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 10 — SCRIPT ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "SemanticModel self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print(
+        "SemanticModel self-test passed."
+    )

@@ -1,0 +1,381 @@
+"""
+tests/core/test_types.py
+------------------------
+
+Vera Bishop
+Core Contract Verification — Module 02
+
+Purpose
+-------
+Tests the foundational data contracts defined in:
+
+    core/types.py
+
+This module intentionally contains NO cognitive behavior.
+
+It does not:
+    - reason
+    - generate thoughts
+    - modify personality
+    - store long-term memories
+    - make decisions
+    - execute actions
+    - access hardware
+    - communicate with external services
+
+Its sole responsibility is verifying that the shared contracts remain
+structurally valid and behave consistently as the project expands.
+
+Design principle
+---------------
+The core type system is infrastructure.
+
+Infrastructure should fail loudly during development rather than
+silently corrupting downstream systems.
+
+Testing framework
+-----------------
+Python standard-library unittest.
+
+No third-party testing dependency is required.
+"""
+
+import unittest
+import time
+
+from core.types import (
+    InputSignal,
+    SensorReading,
+    CognitiveBudget,
+    CognitiveState,
+    MemoryReference,
+    ThoughtCandidate,
+    ActionRequest,
+    SafetyDecision,
+    EventEnvelope,
+)
+
+
+class TestInputSignal(unittest.TestCase):
+    """Verify the external/internal input signal contract."""
+
+    def test_basic_construction(self):
+        signal = InputSignal(
+            source="test",
+            modality="text",
+            payload="hello",
+        )
+
+        self.assertEqual(signal.source, "test")
+        self.assertEqual(signal.modality, "text")
+        self.assertEqual(signal.payload, "hello")
+
+    def test_timestamp_is_present(self):
+        before = time.time()
+
+        signal = InputSignal(
+            source="test",
+            modality="text",
+            payload="hello",
+        )
+
+        after = time.time()
+
+        self.assertGreaterEqual(signal.timestamp, before)
+        self.assertLessEqual(signal.timestamp, after)
+
+    def test_confidence_is_valid(self):
+        signal = InputSignal(
+            source="test",
+            modality="text",
+            payload="hello",
+            confidence=1.0,
+        )
+
+        self.assertGreaterEqual(signal.confidence, 0.0)
+        self.assertLessEqual(signal.confidence, 1.0)
+
+
+class TestSensorReading(unittest.TestCase):
+    """Verify normalized sensor observations."""
+
+    def test_basic_sensor_reading(self):
+        reading = SensorReading(
+            sensor="accelerometer",
+            value=(0.0, 0.0, 9.81),
+        )
+
+        self.assertEqual(reading.sensor, "accelerometer")
+        self.assertEqual(reading.value, (0.0, 0.0, 9.81))
+
+    def test_sensor_confidence_boundary(self):
+        low = SensorReading(
+            sensor="temperature",
+            value=21.5,
+            confidence=0.0,
+        )
+
+        high = SensorReading(
+            sensor="temperature",
+            value=21.5,
+            confidence=1.0,
+        )
+
+        self.assertEqual(low.confidence, 0.0)
+        self.assertEqual(high.confidence, 1.0)
+
+
+class TestCognitiveBudget(unittest.TestCase):
+    """Verify bounded cognitive-resource allocation."""
+
+    def test_budget_construction(self):
+        budget = CognitiveBudget(
+            max_tokens=1000,
+            max_iterations=10,
+            max_latency_ms=500,
+        )
+
+        self.assertEqual(budget.max_tokens, 1000)
+        self.assertEqual(budget.max_iterations, 10)
+        self.assertEqual(budget.max_latency_ms, 500)
+
+    def test_budget_values_are_non_negative(self):
+        budget = CognitiveBudget(
+            max_tokens=0,
+            max_iterations=0,
+            max_latency_ms=0,
+        )
+
+        self.assertGreaterEqual(budget.max_tokens, 0)
+        self.assertGreaterEqual(budget.max_iterations, 0)
+        self.assertGreaterEqual(budget.max_latency_ms, 0)
+
+
+class TestCognitiveState(unittest.TestCase):
+    """Verify the representation of active cognitive state."""
+
+    def test_state_can_be_constructed(self):
+        state = CognitiveState()
+
+        self.assertIsNotNone(state)
+
+    def test_state_has_expected_structure(self):
+        state = CognitiveState()
+
+        # This intentionally checks only contract-level attributes.
+        # It does not assume what the future cognition engine will do.
+        self.assertTrue(hasattr(state, "__dict__"))
+
+
+class TestMemoryReference(unittest.TestCase):
+    """Verify references to stored information."""
+
+    def test_memory_reference(self):
+        reference = MemoryReference(
+            memory_id="memory-001",
+        )
+
+        self.assertEqual(reference.memory_id, "memory-001")
+
+
+class TestThoughtCandidate(unittest.TestCase):
+    """Verify a proposed thought without executing it."""
+
+    def test_thought_candidate(self):
+        thought = ThoughtCandidate(
+            content="Investigate the incoming signal.",
+        )
+
+        self.assertEqual(
+            thought.content,
+            "Investigate the incoming signal.",
+        )
+
+
+class TestActionRequest(unittest.TestCase):
+    """Verify requests for possible external actions."""
+
+    def test_action_request(self):
+        request = ActionRequest(
+            action="speak",
+        )
+
+        self.assertEqual(request.action, "speak")
+
+
+class TestSafetyDecision(unittest.TestCase):
+    """Verify the contract representing a safety evaluation."""
+
+    def test_safety_decision(self):
+        decision = SafetyDecision(
+            allowed=True,
+        )
+
+        self.assertTrue(decision.allowed)
+
+
+class TestEventEnvelope(unittest.TestCase):
+    """Verify the event transport wrapper."""
+
+    def test_event_construction(self):
+        event = EventEnvelope(
+            event_type="input.received",
+            payload={"message": "hello"},
+        )
+
+        self.assertEqual(
+            event.event_type,
+            "input.received",
+        )
+
+        self.assertEqual(
+            event.payload["message"],
+            "hello",
+        )
+
+
+class TestContractRelationships(unittest.TestCase):
+    """
+    Verify simple relationships between foundational contracts.
+
+    These tests deliberately stop short of implementing a cognition
+    pipeline. They only verify that the contracts can represent the
+    information required for one.
+    """
+
+    def test_sensor_to_signal_representation(self):
+        reading = SensorReading(
+            sensor="accelerometer",
+            value=(0.1, 0.2, 9.8),
+        )
+
+        signal = InputSignal(
+            source=reading.sensor,
+            modality="sensor",
+            payload=reading.value,
+            confidence=reading.confidence,
+        )
+
+        self.assertEqual(signal.source, "accelerometer")
+        self.assertEqual(signal.modality, "sensor")
+        self.assertEqual(signal.payload, reading.value)
+
+    def test_signal_to_event_representation(self):
+        signal = InputSignal(
+            source="microphone",
+            modality="audio",
+            payload=b"test",
+            confidence=0.95,
+        )
+
+        event = EventEnvelope(
+            event_type="input.received",
+            payload=signal,
+        )
+
+        self.assertEqual(
+            event.event_type,
+            "input.received",
+        )
+
+        self.assertIs(
+            event.payload,
+            signal,
+        )
+
+
+class TestContractBoundaries(unittest.TestCase):
+    """
+    Boundary tests.
+
+    These are particularly important because Vera will eventually have
+    many modules depending on these values.
+
+    A boundary bug in a shared type can propagate through the entire
+    architecture.
+    """
+
+    def test_confidence_zero(self):
+        signal = InputSignal(
+            source="test",
+            modality="text",
+            payload="x",
+            confidence=0.0,
+        )
+
+        self.assertEqual(signal.confidence, 0.0)
+
+    def test_confidence_one(self):
+        signal = InputSignal(
+            source="test",
+            modality="text",
+            payload="x",
+            confidence=1.0,
+        )
+
+        self.assertEqual(signal.confidence, 1.0)
+
+    def test_empty_payload_can_be_represented(self):
+        signal = InputSignal(
+            source="test",
+            modality="text",
+            payload="",
+        )
+
+        self.assertEqual(signal.payload, "")
+
+
+class TestContractSerialization(unittest.TestCase):
+    """
+    Serialization tests.
+
+    These are intentionally conservative.
+
+    If core.types provides explicit serialization methods, this section
+    can be expanded to test round-trip integrity.
+
+    The tests should never invent serialization behavior that the core
+    contract does not actually promise.
+    """
+
+    def test_contract_objects_exist(self):
+        objects = [
+            InputSignal(
+                source="test",
+                modality="text",
+                payload="hello",
+            ),
+            SensorReading(
+                sensor="temperature",
+                value=21.0,
+            ),
+            CognitiveBudget(
+                max_tokens=100,
+                max_iterations=2,
+                max_latency_ms=100,
+            ),
+            CognitiveState(),
+            MemoryReference(
+                memory_id="memory-1",
+            ),
+            ThoughtCandidate(
+                content="test thought",
+            ),
+            ActionRequest(
+                action="test",
+            ),
+            SafetyDecision(
+                allowed=True,
+            ),
+            EventEnvelope(
+                event_type="test",
+                payload={},
+            ),
+        ]
+
+        for obj in objects:
+            self.assertIsNotNone(obj)
+
+
+if __name__ == "__main__":
+    unittest.main()

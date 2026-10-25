@@ -1,0 +1,721 @@
+"""
+Vera Bishop — core/learning/file_ingestion.py
+==============================================
+
+Script: 093
+Version: 0.3.0
+Status: Learning infrastructure / audited implementation
+
+Purpose
+-------
+Provide a bounded adapter between file sources and Vera's learning
+subsystem.
+
+Architectural responsibility
+----------------------------
+This module owns FILE INGESTION BOUNDARY behavior.
+
+It does NOT own:
+    * semantic interpretation
+    * episodic learning
+    * procedural learning
+    * memory persistence
+    * document truth verification
+    * arbitrary code execution
+    * filesystem mutation
+    * model training
+
+The underlying file learner remains responsible for deciding how
+accepted file content becomes learning records.
+
+Architecture
+------------
+    file/path
+       |
+       v
+    FileLearningGateway
+       |
+       v
+    file_learner.learn_from_path(...)
+       |
+       v
+    learning record/result
+
+Design goals
+------------
+1. Preserve the original adapter contract.
+2. Keep file ingestion separate from learning policy.
+3. Validate paths before delegation.
+4. Avoid silently reading or modifying files here.
+5. Support dependency injection.
+6. Provide bounded metadata and inspection.
+7. Remain dependency-light.
+8. Make failure modes explicit.
+9. Support future sandboxed file providers.
+10. Keep the adapter replaceable.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+from typing import Any, Protocol
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_PATH_LENGTH = 4096
+
+DEFAULT_SOURCE = "file"
+
+SUPPORTED_PATH_TYPES = (
+    str,
+    os.PathLike,
+)
+
+
+# ============================================================================
+# SECTION 2 — ERRORS
+# ============================================================================
+
+class FileLearningError(Exception):
+    """Base exception for file-learning gateway failures."""
+
+
+class InvalidFilePathError(FileLearningError):
+    """Raised when a supplied path cannot be accepted."""
+
+
+class FileLearnerUnavailableError(FileLearningError):
+    """Raised when no usable file learner has been configured."""
+
+
+class FileLearningPermissionError(FileLearningError):
+    """Raised when a file cannot be accessed according to policy."""
+
+
+# ============================================================================
+# SECTION 3 — PROTOCOL
+# ============================================================================
+
+class FileLearnerProtocol(Protocol):
+    """
+    Minimal interface expected from the underlying file learner.
+
+    The gateway intentionally depends on only one operation.
+    """
+
+    def learn_from_path(self, path: str) -> Any:
+        ...
+
+
+# ============================================================================
+# SECTION 4 — RESULT METADATA
+# ============================================================================
+
+@dataclass(frozen=True)
+class FileLearningRequest:
+    """
+    Normalized description of a file-learning request.
+
+    This is metadata only.
+
+    The gateway does not load the file contents itself.
+    """
+
+    path: str
+    source: str = DEFAULT_SOURCE
+    exists: bool = False
+    is_file: bool = False
+    readable: bool = False
+
+    @property
+    def accepted(self) -> bool:
+        """
+        Whether the path passed basic gateway validation.
+        """
+        return (
+            bool(self.path)
+            and self.exists
+            and self.is_file
+            and self.readable
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a plain-data representation."""
+        return {
+            "path": self.path,
+            "source": self.source,
+            "exists": self.exists,
+            "is_file": self.is_file,
+            "readable": self.readable,
+            "accepted": self.accepted,
+        }
+
+
+# ============================================================================
+# SECTION 5 — PATH NORMALIZATION
+# ============================================================================
+
+def normalize_path(
+    path: str | os.PathLike[str],
+    *,
+    max_length: int = DEFAULT_MAX_PATH_LENGTH,
+) -> str:
+    """
+    Normalize a path without opening or reading the file.
+
+    Relative paths remain relative.
+
+    The gateway deliberately does not resolve a path against an
+    arbitrary root because filesystem ownership and sandbox policy
+    belong to the caller/runtime layer.
+    """
+    if not isinstance(path, SUPPORTED_PATH_TYPES):
+        raise InvalidFilePathError(
+            "path must be a string or os.PathLike value"
+        )
+
+    try:
+        value = os.fspath(path)
+    except TypeError as exc:
+        raise InvalidFilePathError(
+            "path could not be converted to a filesystem path"
+        ) from exc
+
+    if isinstance(value, bytes):
+        try:
+            value = value.decode()
+        except UnicodeDecodeError as exc:
+            raise InvalidFilePathError(
+                "path contains invalid byte encoding"
+            ) from exc
+
+    value = value.strip()
+
+    if not value:
+        raise InvalidFilePathError(
+            "path cannot be empty"
+        )
+
+    if len(value) > max_length:
+        raise InvalidFilePathError(
+            f"path exceeds maximum length of {max_length}"
+        )
+
+    return value
+
+
+# ============================================================================
+# SECTION 6 — FILE LEARNING GATEWAY
+# ============================================================================
+
+class FileLearningGateway:
+    """
+    Adapter that forwards validated file paths to a file learner.
+
+    Original project contract
+    --------------------------
+        gateway = FileLearningGateway(file_learner)
+        gateway.learn(path)
+
+    The underlying learner must expose:
+
+        learn_from_path(path)
+
+    No file content is interpreted by this class.
+    """
+
+    def __init__(
+        self,
+        file_learner: FileLearnerProtocol,
+        *,
+        validate_paths: bool = True,
+        require_regular_file: bool = True,
+        require_readable: bool = True,
+        max_path_length: int = DEFAULT_MAX_PATH_LENGTH,
+    ) -> None:
+        if file_learner is None:
+            raise FileLearnerUnavailableError(
+                "file_learner cannot be None"
+            )
+
+        if not callable(
+            getattr(file_learner, "learn_from_path", None)
+        ):
+            raise FileLearnerUnavailableError(
+                "file_learner must provide learn_from_path(path)"
+            )
+
+        if max_path_length < 1:
+            raise ValueError(
+                "max_path_length must be >= 1"
+            )
+
+        self.file_learner = file_learner
+        self.validate_paths = bool(validate_paths)
+        self.require_regular_file = bool(
+            require_regular_file
+        )
+        self.require_readable = bool(
+            require_readable
+        )
+        self.max_path_length = int(max_path_length)
+
+    # ------------------------------------------------------------------------
+    # Request preparation
+    # ------------------------------------------------------------------------
+
+    def prepare(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        source: str = DEFAULT_SOURCE,
+    ) -> FileLearningRequest:
+        """
+        Normalize and inspect a file path.
+
+        This performs metadata inspection only.
+
+        It does not read file contents.
+        """
+        normalized = normalize_path(
+            path,
+            max_length=self.max_path_length,
+        )
+
+        path_object = Path(normalized)
+
+        exists = path_object.exists()
+        is_file = path_object.is_file() if exists else False
+        readable = False
+
+        if exists:
+            readable = os.access(
+                path_object,
+                os.R_OK,
+            )
+
+        return FileLearningRequest(
+            path=normalized,
+            source=str(source or DEFAULT_SOURCE),
+            exists=exists,
+            is_file=is_file,
+            readable=readable,
+        )
+
+    # ------------------------------------------------------------------------
+    # Validation
+    # ------------------------------------------------------------------------
+
+    def validate(
+        self,
+        request: FileLearningRequest,
+    ) -> bool:
+        """
+        Determine whether a prepared request is acceptable.
+        """
+        if not isinstance(
+            request,
+            FileLearningRequest,
+        ):
+            return False
+
+        if not request.path:
+            return False
+
+        if not self.validate_paths:
+            return True
+
+        if not request.exists:
+            return False
+
+        if self.require_regular_file and not request.is_file:
+            return False
+
+        if self.require_readable and not request.readable:
+            return False
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # Learning
+    # ------------------------------------------------------------------------
+
+    def learn(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        source: str = DEFAULT_SOURCE,
+        validate: bool | None = None,
+    ) -> Any:
+        """
+        Forward a file-learning request to the configured learner.
+
+        Parameters
+        ----------
+        path:
+            Path to the file.
+
+        source:
+            Provenance label retained by the caller/underlying learner
+            where supported.
+
+        validate:
+            Override the gateway's configured path validation policy.
+
+        Returns
+        -------
+        Any
+            Whatever the underlying file learner returns.
+
+        Important
+        ---------
+        This method does not interpret the returned learning result.
+        """
+        request = self.prepare(
+            path,
+            source=source,
+        )
+
+        should_validate = (
+            self.validate_paths
+            if validate is None
+            else bool(validate)
+        )
+
+        if should_validate and not self.validate(request):
+            if not request.exists:
+                raise FileLearningPermissionError(
+                    f"file does not exist: {request.path}"
+                )
+
+            if (
+                self.require_regular_file
+                and not request.is_file
+            ):
+                raise InvalidFilePathError(
+                    f"path is not a regular file: {request.path}"
+                )
+
+            if (
+                self.require_readable
+                and not request.readable
+            ):
+                raise FileLearningPermissionError(
+                    f"file is not readable: {request.path}"
+                )
+
+        return self.file_learner.learn_from_path(
+            request.path
+        )
+
+    # ------------------------------------------------------------------------
+    # Batch learning
+    # ------------------------------------------------------------------------
+
+    def learn_many(
+        self,
+        paths: list[str | os.PathLike[str]]
+        | tuple[str | os.PathLike[str], ...],
+        *,
+        source: str = DEFAULT_SOURCE,
+        stop_on_error: bool = True,
+    ) -> list[Any]:
+        """
+        Learn from multiple files.
+
+        By default, the first failure stops the batch.
+
+        When stop_on_error=False, failures are represented as dictionaries
+        rather than being silently discarded.
+        """
+        results: list[Any] = []
+
+        for path in paths:
+            try:
+                result = self.learn(
+                    path,
+                    source=source,
+                )
+
+            except FileLearningError as exc:
+                if stop_on_error:
+                    raise
+
+                results.append(
+                    {
+                        "path": str(path),
+                        "success": False,
+                        "error": str(exc),
+                    }
+                )
+                continue
+
+            results.append(result)
+
+        return results
+
+    # ------------------------------------------------------------------------
+    # Inspection
+    # ------------------------------------------------------------------------
+
+    def inspect(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        source: str = DEFAULT_SOURCE,
+    ) -> dict[str, Any]:
+        """
+        Return file-learning request metadata without learning the file.
+        """
+        request = self.prepare(
+            path,
+            source=source,
+        )
+
+        return request.to_dict()
+
+    # ------------------------------------------------------------------------
+    # Configuration
+    # ------------------------------------------------------------------------
+
+    def configure(
+        self,
+        *,
+        validate_paths: bool | None = None,
+        require_regular_file: bool | None = None,
+        require_readable: bool | None = None,
+    ) -> None:
+        """
+        Update gateway policy flags.
+
+        The underlying learner is not modified.
+        """
+        if validate_paths is not None:
+            self.validate_paths = bool(
+                validate_paths
+            )
+
+        if require_regular_file is not None:
+            self.require_regular_file = bool(
+                require_regular_file
+            )
+
+        if require_readable is not None:
+            self.require_readable = bool(
+                require_readable
+            )
+
+
+# ============================================================================
+# SECTION 7 — NULL/TEST LEARNER
+# ============================================================================
+
+class RecordingFileLearner:
+    """
+    Minimal dependency-free file learner for tests.
+
+    It does not read the file.
+
+    It simply records which paths were delegated to it.
+
+    This class belongs here only as a testing utility; production
+    applications should inject their actual file-learning implementation.
+    """
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+
+    def learn_from_path(
+        self,
+        path: str,
+    ) -> dict[str, Any]:
+        """
+        Record delegation and return an inspectable result.
+        """
+        self.paths.append(path)
+
+        return {
+            "path": path,
+            "delegated": True,
+        }
+
+
+# ============================================================================
+# SECTION 8 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-light smoke tests for script 093.
+    """
+    results: dict[str, bool] = {}
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        file_path = Path(directory) / "example.txt"
+        file_path.write_text(
+            "Vera learning test",
+            encoding="utf-8",
+        )
+
+        learner = RecordingFileLearner()
+
+        gateway = FileLearningGateway(
+            learner
+        )
+
+        # ------------------------------------------------------------
+        # Construction
+        # ------------------------------------------------------------
+
+        results["gateway_creation"] = (
+            gateway.file_learner is learner
+        )
+
+        # ------------------------------------------------------------
+        # Preparation
+        # ------------------------------------------------------------
+
+        request = gateway.prepare(
+            file_path,
+            source="test",
+        )
+
+        results["request_path"] = (
+            request.path == str(file_path)
+        )
+
+        results["request_source"] = (
+            request.source == "test"
+        )
+
+        results["request_exists"] = (
+            request.exists is True
+        )
+
+        results["request_regular_file"] = (
+            request.is_file is True
+        )
+
+        results["request_readable"] = (
+            request.readable is True
+        )
+
+        # ------------------------------------------------------------
+        # Validation
+        # ------------------------------------------------------------
+
+        results["request_valid"] = (
+            gateway.validate(request)
+        )
+
+        # ------------------------------------------------------------
+        # Delegation
+        # ------------------------------------------------------------
+
+        result = gateway.learn(
+            file_path,
+            source="test",
+        )
+
+        results["delegation"] = (
+            result["delegated"] is True
+            and learner.paths == [str(file_path)]
+        )
+
+        # ------------------------------------------------------------
+        # Inspection
+        # ------------------------------------------------------------
+
+        inspection = gateway.inspect(
+            file_path,
+            source="inspection",
+        )
+
+        results["inspection"] = (
+            inspection["path"] == str(file_path)
+            and inspection["source"] == "inspection"
+            and inspection["accepted"] is True
+        )
+
+        # ------------------------------------------------------------
+        # Batch learning
+        # ------------------------------------------------------------
+
+        second_file = (
+            Path(directory) / "second.txt"
+        )
+
+        second_file.write_text(
+            "second",
+            encoding="utf-8",
+        )
+
+        batch = gateway.learn_many(
+            [
+                file_path,
+                second_file,
+            ],
+            source="batch",
+        )
+
+        results["batch"] = (
+            len(batch) == 2
+            and len(learner.paths) == 3
+        )
+
+        # ------------------------------------------------------------
+        # Missing file rejection
+        # ------------------------------------------------------------
+
+        missing = (
+            Path(directory) / "missing.txt"
+        )
+
+        try:
+            gateway.learn(missing)
+        except FileLearningPermissionError:
+            results["missing_file_rejected"] = True
+        else:
+            results["missing_file_rejected"] = False
+
+    # ----------------------------------------------------------------
+    # Invalid learner
+    # ----------------------------------------------------------------
+
+    try:
+        FileLearningGateway(None)  # type: ignore[arg-type]
+    except FileLearnerUnavailableError:
+        results["invalid_learner_rejected"] = True
+    else:
+        results["invalid_learner_rejected"] = False
+
+    return results
+
+
+# ============================================================================
+# SECTION 9 — SCRIPT ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "FileLearningGateway self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print("FileLearningGateway self-test passed.")

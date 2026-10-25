@@ -1,0 +1,875 @@
+"""
+Vera Bishop — core/learning/markov_adapter.py
+==============================================
+
+Script: 094
+Version: 0.3.0
+Status: Learning adapter / compatibility-preserving implementation
+
+Purpose
+-------
+Expose Vera's existing v4.7 trigram/Markov language-learning mechanism
+through the new learning architecture.
+
+This module is an ADAPTER.
+
+It does not replace the existing Markov/trigram implementation.
+
+Architectural boundary
+-----------------------
+    existing v4.7 Markov memory
+              |
+              v
+       MarkovLearningAdapter
+              |
+              +----> learning subsystem
+              +----> language generation
+              +----> prediction systems
+
+The underlying memory object remains the owner of the actual Markov
+state.
+
+This adapter owns:
+    * interface normalization
+    * validation
+    * bounded candidate access
+    * compatibility routing
+    * optional statistics
+
+It does NOT own:
+    * persistent Markov storage
+    * semantic knowledge
+    * episodic memory
+    * personality
+    * reasoning
+    * truth evaluation
+    * general language intelligence
+
+Important architectural rule
+-----------------------------
+Markov/trigram learning is ONE language-learning mechanism.
+
+It must never become:
+    "the language model"
+    "the semantic memory"
+    "the reasoning engine"
+    "Vera's entire learning system"
+
+The roadmap explicitly preserves the existing Markov/trigram mechanism
+as an optional language learner while allowing future linguistic,
+semantic, neural, or provider-backed systems to coexist with it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Any, Protocol, Sequence
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_CANDIDATES = 16
+DEFAULT_MIN_CONFIDENCE = 0.0
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+MAX_TOKEN_LENGTH = 1024
+
+
+# ============================================================================
+# SECTION 2 — ERRORS
+# ============================================================================
+
+class MarkovAdapterError(Exception):
+    """Base exception for Markov adapter failures."""
+
+
+class MarkovMemoryUnavailableError(MarkovAdapterError):
+    """Raised when no compatible Markov memory is available."""
+
+
+class MarkovInterfaceError(MarkovAdapterError):
+    """Raised when the injected memory lacks a required interface."""
+
+
+class InvalidMarkovInputError(MarkovAdapterError):
+    """Raised when a Markov query cannot be normalized."""
+
+
+# ============================================================================
+# SECTION 3 — PROTOCOL
+# ============================================================================
+
+class MarkovMemoryProtocol(Protocol):
+    """
+    Minimum compatibility contract for the legacy Markov memory.
+
+    The original project exposes:
+
+        next_word_candidates(word)
+        next_word_candidates_v2(pair)
+
+    The adapter intentionally depends on those methods rather than on
+    the internal representation of the memory.
+    """
+
+    def next_word_candidates(
+        self,
+        word: str,
+    ) -> Any:
+        ...
+
+    def next_word_candidates_v2(
+        self,
+        pair: Any,
+    ) -> Any:
+        ...
+
+
+# ============================================================================
+# SECTION 4 — DATA STRUCTURES
+# ============================================================================
+
+@dataclass(frozen=True)
+class MarkovCandidate:
+    """
+    Normalized representation of a candidate next token.
+
+    token:
+        Candidate token/word.
+
+    score:
+        Optional Markov score/probability supplied by the underlying
+        implementation.
+
+    source:
+        Identifies the mechanism producing the candidate.
+    """
+
+    token: str
+    score: float | None = None
+    source: str = "markov"
+
+    def __post_init__(self) -> None:
+        token = str(self.token).strip()
+
+        if not token:
+            raise ValueError(
+                "MarkovCandidate.token cannot be empty"
+            )
+
+        if len(token) > MAX_TOKEN_LENGTH:
+            raise ValueError(
+                "MarkovCandidate.token exceeds maximum length"
+            )
+
+        object.__setattr__(
+            self,
+            "token",
+            token,
+        )
+
+        if self.score is not None:
+            try:
+                score = float(self.score)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "candidate score must be numeric"
+                ) from exc
+
+            if not math.isfinite(score):
+                raise ValueError(
+                    "candidate score must be finite"
+                )
+
+            object.__setattr__(
+                self,
+                "score",
+                score,
+            )
+
+        object.__setattr__(
+            self,
+            "source",
+            str(self.source or "markov"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return plain serializable data."""
+        return {
+            "token": self.token,
+            "score": self.score,
+            "source": self.source,
+        }
+
+
+# ============================================================================
+# SECTION 5 — NORMALIZATION HELPERS
+# ============================================================================
+
+def _normalize_token(value: Any) -> str:
+    """
+    Normalize a single token.
+    """
+    if value is None:
+        raise InvalidMarkovInputError(
+            "token cannot be None"
+        )
+
+    token = str(value).strip()
+
+    if not token:
+        raise InvalidMarkovInputError(
+            "token cannot be empty"
+        )
+
+    if len(token) > MAX_TOKEN_LENGTH:
+        raise InvalidMarkovInputError(
+            "token exceeds maximum length"
+        )
+
+    return token
+
+
+def _clamp(
+    value: float,
+    minimum: float = MIN_CONFIDENCE,
+    maximum: float = MAX_CONFIDENCE,
+) -> float:
+    """
+    Clamp a numeric value.
+    """
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return minimum
+
+    if not math.isfinite(value):
+        return minimum
+
+    return max(
+        minimum,
+        min(maximum, value),
+    )
+
+
+def _normalize_pair(
+    pair: Any,
+) -> tuple[str, str]:
+    """
+    Normalize a trigram pair.
+
+    Accepted forms:
+
+        ("one", "two")
+        ["one", "two"]
+        "one two"
+
+    The string form is split on whitespace.
+
+    No attempt is made to tokenize punctuation or perform linguistic
+    interpretation. That belongs elsewhere.
+    """
+    if isinstance(pair, str):
+        parts = pair.strip().split()
+
+    elif isinstance(pair, Sequence):
+        parts = list(pair)
+
+    else:
+        raise InvalidMarkovInputError(
+            "pair must be a two-token sequence or string"
+        )
+
+    if len(parts) != 2:
+        raise InvalidMarkovInputError(
+            "Markov pair must contain exactly two tokens"
+        )
+
+    return (
+        _normalize_token(parts[0]),
+        _normalize_token(parts[1]),
+    )
+
+
+def _normalize_candidates(
+    raw: Any,
+    *,
+    limit: int,
+) -> list[MarkovCandidate]:
+    """
+    Normalize common legacy candidate formats.
+
+    Supported examples include:
+
+        ["word", "other"]
+
+        [("word", 0.7), ("other", 0.3)]
+
+        {"word": 0.7, "other": 0.3}
+
+        ["word"]
+
+    Unknown structures are converted conservatively when possible.
+    """
+    if limit < 1:
+        return []
+
+    if raw is None:
+        return []
+
+    candidates: list[MarkovCandidate] = []
+
+    # ------------------------------------------------------------------------
+    # Mapping form
+    # ------------------------------------------------------------------------
+
+    if isinstance(raw, dict):
+        iterable = raw.items()
+
+        for token, score in iterable:
+            try:
+                candidates.append(
+                    MarkovCandidate(
+                        token=_normalize_token(token),
+                        score=score,
+                    )
+                )
+            except (ValueError, InvalidMarkovInputError):
+                continue
+
+            if len(candidates) >= limit:
+                break
+
+        return candidates
+
+    # ------------------------------------------------------------------------
+    # Scalar form
+    # ------------------------------------------------------------------------
+
+    if isinstance(raw, str):
+        return [
+            MarkovCandidate(
+                token=_normalize_token(raw)
+            )
+        ]
+
+    # ------------------------------------------------------------------------
+    # Sequence / iterable form
+    # ------------------------------------------------------------------------
+
+    try:
+        iterable = iter(raw)
+    except TypeError:
+        return [
+            MarkovCandidate(
+                token=_normalize_token(raw)
+            )
+        ]
+
+    for item in iterable:
+        if len(candidates) >= limit:
+            break
+
+        # Candidate represented as:
+        #     ("word", score)
+        if (
+            isinstance(item, (tuple, list))
+            and len(item) == 2
+        ):
+            token, score = item
+
+            try:
+                candidates.append(
+                    MarkovCandidate(
+                        token=_normalize_token(token),
+                        score=score,
+                    )
+                )
+            except (ValueError, InvalidMarkovInputError):
+                continue
+
+            continue
+
+        try:
+            candidates.append(
+                MarkovCandidate(
+                    token=_normalize_token(item)
+                )
+            )
+        except (ValueError, InvalidMarkovInputError):
+            continue
+
+    return candidates
+
+
+# ============================================================================
+# SECTION 6 — MARKOV LEARNING ADAPTER
+# ============================================================================
+
+class MarkovLearningAdapter:
+    """
+    Compatibility adapter around Vera's existing Markov/trigram memory.
+
+    Original interface preserved
+    -----------------------------
+        adapter.next_word(word)
+        adapter.next_word_v2(pair)
+
+    Both methods delegate to the existing memory object.
+
+    The adapter deliberately does not access private Markov structures.
+    """
+
+    name = "markov"
+    version = "0.3.0"
+
+    def __init__(
+        self,
+        memory: MarkovMemoryProtocol,
+        *,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+    ) -> None:
+        if memory is None:
+            raise MarkovMemoryUnavailableError(
+                "memory cannot be None"
+            )
+
+        if not callable(
+            getattr(
+                memory,
+                "next_word_candidates",
+                None,
+            )
+        ):
+            raise MarkovInterfaceError(
+                "memory must provide next_word_candidates(word)"
+            )
+
+        if not callable(
+            getattr(
+                memory,
+                "next_word_candidates_v2",
+                None,
+            )
+        ):
+            raise MarkovInterfaceError(
+                "memory must provide "
+                "next_word_candidates_v2(pair)"
+            )
+
+        if max_candidates < 1:
+            raise ValueError(
+                "max_candidates must be >= 1"
+            )
+
+        self.memory = memory
+        self.max_candidates = int(
+            max_candidates
+        )
+
+    # ------------------------------------------------------------------------
+    # Original v4.7-compatible methods
+    # ------------------------------------------------------------------------
+
+    def next_word(
+        self,
+        word: str,
+    ) -> Any:
+        """
+        Preserve the original single-word Markov interface.
+
+        This returns the underlying memory result unchanged for maximum
+        backward compatibility.
+        """
+        token = _normalize_token(word)
+
+        return self.memory.next_word_candidates(
+            token
+        )
+
+    def next_word_v2(
+        self,
+        pair: Any,
+    ) -> Any:
+        """
+        Preserve the original pair/trigram Markov interface.
+
+        The pair is normalized before being delegated.
+        """
+        normalized_pair = _normalize_pair(pair)
+
+        return self.memory.next_word_candidates_v2(
+            normalized_pair
+        )
+
+    # ------------------------------------------------------------------------
+    # Normalized learning interface
+    # ------------------------------------------------------------------------
+
+    def candidates(
+        self,
+        word: str,
+        *,
+        limit: int | None = None,
+    ) -> list[MarkovCandidate]:
+        """
+        Return normalized candidates from the single-word Markov model.
+        """
+        candidate_limit = (
+            self.max_candidates
+            if limit is None
+            else int(limit)
+        )
+
+        if candidate_limit < 1:
+            return []
+
+        raw = self.next_word(word)
+
+        return _normalize_candidates(
+            raw,
+            limit=candidate_limit,
+        )
+
+    def candidates_v2(
+        self,
+        pair: Any,
+        *,
+        limit: int | None = None,
+    ) -> list[MarkovCandidate]:
+        """
+        Return normalized candidates from the trigram/pair model.
+        """
+        candidate_limit = (
+            self.max_candidates
+            if limit is None
+            else int(limit)
+        )
+
+        if candidate_limit < 1:
+            return []
+
+        raw = self.next_word_v2(pair)
+
+        return _normalize_candidates(
+            raw,
+            limit=candidate_limit,
+        )
+
+    # ------------------------------------------------------------------------
+    # Prediction
+    # ------------------------------------------------------------------------
+
+    def predict_next(
+        self,
+        context: Sequence[str] | str,
+        *,
+        limit: int | None = None,
+    ) -> list[MarkovCandidate]:
+        """
+        Choose the appropriate legacy Markov query for the supplied
+        context.
+
+        One token:
+            single-word model.
+
+        Two tokens:
+            trigram/pair model.
+
+        More than two tokens:
+            the final two tokens are used by the trigram adapter.
+
+        This is deliberately simple. Higher-level language systems can
+        perform richer context selection later.
+        """
+        if isinstance(context, str):
+            tokens = context.strip().split()
+        else:
+            tokens = list(context)
+
+        tokens = [
+            _normalize_token(token)
+            for token in tokens
+        ]
+
+        if not tokens:
+            return []
+
+        if len(tokens) == 1:
+            return self.candidates(
+                tokens[0],
+                limit=limit,
+            )
+
+        return self.candidates_v2(
+            (
+                tokens[-2],
+                tokens[-1],
+            ),
+            limit=limit,
+        )
+
+    # ------------------------------------------------------------------------
+    # Learning metadata
+    # ------------------------------------------------------------------------
+
+    def describe(self) -> dict[str, Any]:
+        """
+        Describe this learning mechanism without exposing internal memory.
+        """
+        return {
+            "name": self.name,
+            "version": self.version,
+            "type": "statistical_language_learning",
+            "mechanism": "markov_trigram",
+            "max_candidates": self.max_candidates,
+            "delegates_to": type(self.memory).__name__,
+        }
+
+    # ------------------------------------------------------------------------
+    # Compatibility checks
+    # ------------------------------------------------------------------------
+
+    @staticmethod
+    def supports(memory: Any) -> bool:
+        """
+        Determine whether an object satisfies the legacy Markov contract.
+        """
+        return (
+            memory is not None
+            and callable(
+                getattr(
+                    memory,
+                    "next_word_candidates",
+                    None,
+                )
+            )
+            and callable(
+                getattr(
+                    memory,
+                    "next_word_candidates_v2",
+                    None,
+                )
+            )
+        )
+
+
+# ============================================================================
+# SECTION 7 — TEST MEMORY
+# ============================================================================
+
+class RecordingMarkovMemory:
+    """
+    Minimal Markov-compatible test double.
+
+    It does not implement a real Markov model.
+
+    It exists solely to verify that the adapter preserves the expected
+    interface and delegates correctly.
+    """
+
+    def __init__(self) -> None:
+        self.single_queries: list[str] = []
+        self.pair_queries: list[tuple[str, str]] = []
+
+    def next_word_candidates(
+        self,
+        word: str,
+    ) -> list[tuple[str, float]]:
+        self.single_queries.append(word)
+
+        return [
+            ("next", 0.8),
+            ("other", 0.2),
+        ]
+
+    def next_word_candidates_v2(
+        self,
+        pair: tuple[str, str],
+    ) -> list[tuple[str, float]]:
+        self.pair_queries.append(pair)
+
+        return [
+            ("third", 0.7),
+            ("alternative", 0.3),
+        ]
+
+
+# ============================================================================
+# SECTION 8 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-light smoke tests for script 094.
+    """
+    results: dict[str, bool] = {}
+
+    memory = RecordingMarkovMemory()
+
+    adapter = MarkovLearningAdapter(
+        memory,
+        max_candidates=4,
+    )
+
+    # ------------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------------
+
+    results["adapter_creation"] = (
+        adapter.memory is memory
+    )
+
+    results["supports_memory"] = (
+        MarkovLearningAdapter.supports(memory)
+    )
+
+    # ------------------------------------------------------------------------
+    # Legacy single-word API
+    # ------------------------------------------------------------------------
+
+    raw_single = adapter.next_word(
+        "hello"
+    )
+
+    results["legacy_single"] = (
+        raw_single[0][0] == "next"
+        and memory.single_queries == ["hello"]
+    )
+
+    # ------------------------------------------------------------------------
+    # Legacy trigram API
+    # ------------------------------------------------------------------------
+
+    raw_pair = adapter.next_word_v2(
+        ("hello", "world")
+    )
+
+    results["legacy_pair"] = (
+        raw_pair[0][0] == "third"
+        and memory.pair_queries == [
+            ("hello", "world")
+        ]
+    )
+
+    # ------------------------------------------------------------------------
+    # Normalized candidates
+    # ------------------------------------------------------------------------
+
+    candidates = adapter.candidates(
+        "hello"
+    )
+
+    results["normalized_candidates"] = (
+        len(candidates) == 2
+        and candidates[0].token == "next"
+        and candidates[0].score == 0.8
+    )
+
+    # ------------------------------------------------------------------------
+    # Pair candidates
+    # ------------------------------------------------------------------------
+
+    pair_candidates = adapter.candidates_v2(
+        ("hello", "world")
+    )
+
+    results["normalized_pair_candidates"] = (
+        len(pair_candidates) == 2
+        and pair_candidates[0].token == "third"
+    )
+
+    # ------------------------------------------------------------------------
+    # Context prediction
+    # ------------------------------------------------------------------------
+
+    one_token = adapter.predict_next(
+        ["hello"]
+    )
+
+    two_tokens = adapter.predict_next(
+        ["hello", "world"]
+    )
+
+    long_context = adapter.predict_next(
+        ["one", "two", "three"]
+    )
+
+    results["single_context"] = (
+        one_token[0].token == "next"
+    )
+
+    results["pair_context"] = (
+        two_tokens[0].token == "third"
+    )
+
+    results["long_context"] = (
+        long_context[0].token == "third"
+    )
+
+    # ------------------------------------------------------------------------
+    # Metadata
+    # ------------------------------------------------------------------------
+
+    description = adapter.describe()
+
+    results["description"] = (
+        description["name"] == "markov"
+        and description["mechanism"]
+        == "markov_trigram"
+    )
+
+    # ------------------------------------------------------------------------
+    # Invalid memory
+    # ------------------------------------------------------------------------
+
+    try:
+        MarkovLearningAdapter(
+            object()  # type: ignore[arg-type]
+        )
+    except MarkovInterfaceError:
+        results["invalid_memory_rejected"] = True
+    else:
+        results["invalid_memory_rejected"] = False
+
+    # ------------------------------------------------------------------------
+    # Invalid input
+    # ------------------------------------------------------------------------
+
+    try:
+        adapter.next_word_v2(
+            ("only-one",)
+        )
+    except InvalidMarkovInputError:
+        results["invalid_pair_rejected"] = True
+    else:
+        results["invalid_pair_rejected"] = False
+
+    return results
+
+
+# ============================================================================
+# SECTION 9 — SCRIPT ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "MarkovLearningAdapter self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print("MarkovLearningAdapter self-test passed.")

@@ -1,0 +1,1332 @@
+"""
+Vera Bishop — core/cognition/working_memory.py
+===============================================
+
+Version: 0.2.0
+Status: Cognitive foundation / bounded working-memory implementation
+
+Hierarchy position:
+    068 core/cognition/__init__.py
+    069 core/cognition/attention.py
+    070 core/cognition/causal.py
+    071 core/cognition/cellular_memory.py
+    072 core/cognition/concepts.py
+    073 core/cognition/hypotheses.py
+    074 core/cognition/metacognition.py
+    075 core/cognition/planning.py
+    076 core/cognition/prediction.py
+    077 core/cognition/reasoning.py
+    078 core/cognition/thought_lattice_adapter.py
+    079 core/cognition/working_memory.py
+    080 core/cognition/...              <-- next module
+
+Purpose
+-------
+Provide a bounded, inspectable short-term workspace for information that
+is currently relevant to Vera's active cognitive process.
+
+Working memory is NOT:
+
+    * permanent memory
+    * episodic memory
+    * semantic memory
+    * the Thought Lattice
+    * attention itself
+    * consciousness
+    * a literal simulation of the human brain
+    * an unlimited storage system
+
+It is a temporary cognitive workspace.
+
+Architectural principle
+-----------------------
+Information should enter working memory because it is currently relevant,
+not merely because it exists.
+
+The intended conceptual flow is approximately:
+
+    perception
+        |
+        v
+    attention
+        |
+        v
+    working memory
+        |
+        +----> reasoning
+        |
+        +----> planning
+        |
+        +----> prediction
+        |
+        +----> metacognition
+        |
+        v
+    memory / knowledge systems
+
+The actual orchestration belongs elsewhere.
+
+Design goals
+------------
+1. Strict capacity limits.
+2. Explicit item importance.
+3. Recency tracking.
+4. Access tracking.
+5. Expiration support.
+6. Priority-aware eviction.
+7. Deterministic inspection.
+8. Dependency-light implementation.
+9. No hidden persistence.
+10. Easy integration with attention and reasoning.
+11. Explainable behavior.
+12. Future compatibility with more advanced cognitive models.
+
+Important distinction
+---------------------
+Working-memory capacity in software should NOT be interpreted as a
+scientifically established numerical equivalent of human cognitive RAM.
+
+Vera may eventually expose configurable cognitive-load limits, but those
+limits are engineering abstractions rather than claims about actual human
+neurological processing capacity.
+
+Safety principle
+----------------
+The module must degrade gracefully when overloaded.
+
+If working memory reaches capacity, it should remove lower-value temporary
+information rather than silently growing without bound.
+
+The system must never assume:
+
+    "more stored information = better cognition."
+
+Sometimes removing information is the correct cognitive operation.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+import time
+from typing import Any, Iterable
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_CAPACITY = 7
+DEFAULT_MAX_ITEM_AGE = 300.0
+
+MIN_PRIORITY = 0.0
+MAX_PRIORITY = 1.0
+
+MIN_RELEVANCE = 0.0
+MAX_RELEVANCE = 1.0
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+MIN_SALIENCE = 0.0
+MAX_SALIENCE = 1.0
+
+MIN_ACTIVATION = 0.0
+MAX_ACTIVATION = 1.0
+
+
+# ============================================================================
+# SECTION 2 — ENUMERATIONS
+# ============================================================================
+
+class MemoryStatus(str, Enum):
+    """
+    Current lifecycle state of a working-memory item.
+    """
+
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+    EXPIRED = "expired"
+
+
+class MemorySource(str, Enum):
+    """
+    Broad origin categories for working-memory information.
+    """
+
+    PERCEPTION = "perception"
+    ATTENTION = "attention"
+    MEMORY = "memory"
+    REASONING = "reasoning"
+    PLANNING = "planning"
+    PREDICTION = "prediction"
+    USER = "user"
+    SYSTEM = "system"
+    UNKNOWN = "unknown"
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Clamp a numeric value into a safe bounded range."""
+    return max(minimum, min(maximum, float(value)))
+
+
+def _safe_timestamp(value: Any) -> float | None:
+    """
+    Convert a value into a finite timestamp.
+
+    Invalid values become None rather than propagating NaN or infinity.
+    """
+    if value is None:
+        return None
+
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+
+    if not math.isfinite(result):
+        return None
+
+    return result
+
+
+def _safe_text(value: Any) -> str:
+    """Convert identifiers/text safely into strings."""
+    return str(value)
+
+
+# ============================================================================
+# SECTION 4 — WORKING-MEMORY ITEM
+# ============================================================================
+
+@dataclass
+class WorkingMemoryItem:
+    """
+    One bounded unit of active cognitive information.
+
+    value
+        The actual payload.
+
+    identifier
+        Stable identifier used to retrieve/update the item.
+
+    relevance
+        How relevant the item currently is to the active cognitive task.
+
+    priority
+        How strongly the system should attempt to preserve the item.
+
+    confidence
+        Confidence in the information itself.
+
+    salience
+        How noticeable or cognitively prominent the information is.
+
+    activation
+        Current activation level within the working-memory workspace.
+
+    access_count
+        Number of times the item has been retrieved/accessed.
+
+    created_at
+        Time the item entered working memory.
+
+    last_accessed
+        Most recent access time.
+
+    expires_at
+        Optional expiration time.
+
+    source
+        Broad origin of the information.
+
+    status
+        Current lifecycle state.
+    """
+
+    identifier: str
+    value: Any
+
+    relevance: float = 0.5
+    priority: float = 0.5
+    confidence: float = 0.5
+    salience: float = 0.5
+    activation: float = 0.5
+
+    source: MemorySource = MemorySource.UNKNOWN
+
+    status: MemoryStatus = MemoryStatus.ACTIVE
+
+    access_count: int = 0
+
+    created_at: float = field(default_factory=time.time)
+    last_accessed: float = field(default_factory=time.time)
+
+    expires_at: float | None = None
+
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.identifier = _safe_text(self.identifier)
+
+        self.relevance = _clamp(
+            self.relevance,
+            MIN_RELEVANCE,
+            MAX_RELEVANCE,
+        )
+
+        self.priority = _clamp(
+            self.priority,
+            MIN_PRIORITY,
+            MAX_PRIORITY,
+        )
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.salience = _clamp(
+            self.salience,
+            MIN_SALIENCE,
+            MAX_SALIENCE,
+        )
+
+        self.activation = _clamp(
+            self.activation,
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+        self.access_count = max(0, int(self.access_count))
+
+        created = _safe_timestamp(self.created_at)
+
+        self.created_at = (
+            created
+            if created is not None
+            else time.time()
+        )
+
+        accessed = _safe_timestamp(self.last_accessed)
+
+        self.last_accessed = (
+            accessed
+            if accessed is not None
+            else self.created_at
+        )
+
+        if self.expires_at is not None:
+            self.expires_at = _safe_timestamp(self.expires_at)
+
+    # ------------------------------------------------------------------------
+    # Derived cognitive values
+    # ------------------------------------------------------------------------
+
+    @property
+    def age(self) -> float:
+        """Return current age in seconds."""
+        return max(
+            0.0,
+            time.time() - self.created_at,
+        )
+
+    @property
+    def recency(self) -> float:
+        """
+        Convert recency into a bounded score.
+
+        Newer access produces a larger value.
+
+        This is intentionally simple and transparent.
+        """
+        elapsed = max(
+            0.0,
+            time.time() - self.last_accessed,
+        )
+
+        decay_window = max(
+            DEFAULT_MAX_ITEM_AGE,
+            1.0,
+        )
+
+        return _clamp(
+            1.0 - (elapsed / decay_window),
+            0.0,
+            1.0,
+        )
+
+    @property
+    def retrieval_strength(self) -> float:
+        """
+        Estimate how strongly the item currently belongs in active
+        working memory.
+
+        This is an engineering heuristic, not a neurological model.
+        """
+        return _clamp(
+            (
+                self.relevance * 0.30
+                + self.priority * 0.25
+                + self.confidence * 0.15
+                + self.salience * 0.15
+                + self.activation * 0.10
+                + self.recency * 0.05
+            ),
+            0.0,
+            1.0,
+        )
+
+    @property
+    def eviction_score(self) -> float:
+        """
+        Estimate how safe the item is to remove.
+
+        Higher values mean the item is more disposable.
+
+        The score is intentionally the inverse of retrieval strength.
+        """
+        return 1.0 - self.retrieval_strength
+
+    # ------------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------------
+
+    def touch(self) -> None:
+        """Record an access to the item."""
+        self.access_count += 1
+        self.last_accessed = time.time()
+
+        if self.status == MemoryStatus.EXPIRED:
+            self.status = MemoryStatus.ACTIVE
+
+    def activate(
+        self,
+        amount: float = 0.1,
+    ) -> None:
+        """Increase activation by a bounded amount."""
+        self.activation = _clamp(
+            self.activation + float(amount),
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+        self.touch()
+
+    def deactivate(
+        self,
+        amount: float = 0.1,
+    ) -> None:
+        """Decrease activation by a bounded amount."""
+        self.activation = _clamp(
+            self.activation - float(amount),
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+    def is_expired(
+        self,
+        now: float | None = None,
+    ) -> bool:
+        """Determine whether the item has passed its expiration time."""
+        if self.expires_at is None:
+            return False
+
+        current = (
+            time.time()
+            if now is None
+            else float(now)
+        )
+
+        return current >= self.expires_at
+
+    def refresh(
+        self,
+        *,
+        relevance: float | None = None,
+        priority: float | None = None,
+        confidence: float | None = None,
+        salience: float | None = None,
+        activation: float | None = None,
+    ) -> None:
+        """
+        Update bounded cognitive properties.
+        """
+        if relevance is not None:
+            self.relevance = _clamp(
+                relevance,
+                MIN_RELEVANCE,
+                MAX_RELEVANCE,
+            )
+
+        if priority is not None:
+            self.priority = _clamp(
+                priority,
+                MIN_PRIORITY,
+                MAX_PRIORITY,
+            )
+
+        if confidence is not None:
+            self.confidence = _clamp(
+                confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            )
+
+        if salience is not None:
+            self.salience = _clamp(
+                salience,
+                MIN_SALIENCE,
+                MAX_SALIENCE,
+            )
+
+        if activation is not None:
+            self.activation = _clamp(
+                activation,
+                MIN_ACTIVATION,
+                MAX_ACTIVATION,
+            )
+
+        self.touch()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the item into plain data."""
+        return {
+            "identifier": self.identifier,
+            "value": self.value,
+            "relevance": self.relevance,
+            "priority": self.priority,
+            "confidence": self.confidence,
+            "salience": self.salience,
+            "activation": self.activation,
+            "source": self.source.value,
+            "status": self.status.value,
+            "access_count": self.access_count,
+            "created_at": self.created_at,
+            "last_accessed": self.last_accessed,
+            "expires_at": self.expires_at,
+            "metadata": dict(self.metadata),
+        }
+
+
+# ============================================================================
+# SECTION 5 — WORKING MEMORY
+# ============================================================================
+
+class WorkingMemory:
+    """
+    Bounded active cognitive workspace.
+
+    Responsibilities
+    ----------------
+    * store currently relevant information
+    * retrieve information
+    * track access
+    * track relevance
+    * enforce capacity
+    * expire stale entries
+    * expose cognitive state to other modules
+    * provide transparent inspection
+
+    Non-responsibilities
+    --------------------
+    * permanent storage
+    * long-term memory
+    * autonomous decision making
+    * personality
+    * perception
+    * action execution
+    * consciousness
+    * causal discovery
+
+    The class deliberately avoids automatic persistence.
+    """
+
+    def __init__(
+        self,
+        capacity: int = DEFAULT_CAPACITY,
+        max_item_age: float = DEFAULT_MAX_ITEM_AGE,
+    ) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be >= 1")
+
+        if max_item_age <= 0:
+            raise ValueError("max_item_age must be > 0")
+
+        self.capacity = int(capacity)
+        self.max_item_age = float(max_item_age)
+
+        self._items: dict[str, WorkingMemoryItem] = {}
+
+    # ------------------------------------------------------------------------
+    # Capacity
+    # ------------------------------------------------------------------------
+
+    def _evict_if_needed(self) -> None:
+        """
+        Enforce the configured capacity.
+
+        Expired items are removed first.
+
+        If the workspace is still full, the item with the weakest
+        retention score is removed.
+        """
+        self.prune_expired()
+
+        while len(self._items) >= self.capacity:
+            weakest_identifier, _ = min(
+                self._items.items(),
+                key=lambda pair: (
+                    pair[1].eviction_score,
+                    pair[1].last_accessed,
+                ),
+            )
+
+            del self._items[weakest_identifier]
+
+    # ------------------------------------------------------------------------
+    # Insertion
+    # ------------------------------------------------------------------------
+
+    def add(
+        self,
+        identifier: str,
+        value: Any,
+        *,
+        relevance: float = 0.5,
+        priority: float = 0.5,
+        confidence: float = 0.5,
+        salience: float = 0.5,
+        activation: float = 0.5,
+        source: MemorySource = MemorySource.UNKNOWN,
+        ttl: float | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> WorkingMemoryItem:
+        """
+        Add or replace a working-memory item.
+
+        If the identifier already exists, its value and properties are
+        updated rather than creating a duplicate.
+        """
+        identifier = _safe_text(identifier)
+
+        existing = self._items.get(identifier)
+
+        if existing is not None:
+            existing.value = value
+            existing.source = source
+
+            existing.refresh(
+                relevance=relevance,
+                priority=priority,
+                confidence=confidence,
+                salience=salience,
+                activation=activation,
+            )
+
+            if ttl is not None:
+                existing.expires_at = time.time() + max(
+                    0.0,
+                    float(ttl),
+                )
+
+            if metadata is not None:
+                existing.metadata = dict(metadata)
+
+            return existing
+
+        self._evict_if_needed()
+
+        expires_at = None
+
+        if ttl is not None:
+            expires_at = time.time() + max(
+                0.0,
+                float(ttl),
+            )
+
+        item = WorkingMemoryItem(
+            identifier=identifier,
+            value=value,
+            relevance=relevance,
+            priority=priority,
+            confidence=confidence,
+            salience=salience,
+            activation=activation,
+            source=source,
+            expires_at=expires_at,
+            metadata={} if metadata is None else dict(metadata),
+        )
+
+        self._items[identifier] = item
+
+        return item
+
+    # ------------------------------------------------------------------------
+    # Retrieval
+    # ------------------------------------------------------------------------
+
+    def get(
+        self,
+        identifier: str,
+        *,
+        touch: bool = True,
+    ) -> WorkingMemoryItem | None:
+        """
+        Retrieve an item by identifier.
+
+        Expired items are treated as unavailable.
+        """
+        item = self._items.get(
+            _safe_text(identifier)
+        )
+
+        if item is None:
+            return None
+
+        if item.is_expired():
+            item.status = MemoryStatus.EXPIRED
+            return None
+
+        if touch:
+            item.touch()
+
+        return item
+
+    def peek(
+        self,
+        identifier: str,
+    ) -> Any | None:
+        """
+        Retrieve only the stored value without changing access metadata.
+        """
+        item = self.get(
+            identifier,
+            touch=False,
+        )
+
+        if item is None:
+            return None
+
+        return item.value
+
+    def contains(
+        self,
+        identifier: str,
+    ) -> bool:
+        """Return whether a non-expired item exists."""
+        return self.get(
+            identifier,
+            touch=False,
+        ) is not None
+
+    # ------------------------------------------------------------------------
+    # Updating
+    # ------------------------------------------------------------------------
+
+    def update(
+        self,
+        identifier: str,
+        *,
+        value: Any | None = None,
+        relevance: float | None = None,
+        priority: float | None = None,
+        confidence: float | None = None,
+        salience: float | None = None,
+        activation: float | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> WorkingMemoryItem | None:
+        """Update an existing working-memory item."""
+        item = self.get(identifier)
+
+        if item is None:
+            return None
+
+        if value is not None:
+            item.value = value
+
+        item.refresh(
+            relevance=relevance,
+            priority=priority,
+            confidence=confidence,
+            salience=salience,
+            activation=activation,
+        )
+
+        if metadata is not None:
+            item.metadata.update(metadata)
+
+        return item
+
+    def activate(
+        self,
+        identifier: str,
+        amount: float = 0.1,
+    ) -> bool:
+        """Activate an existing item."""
+        item = self.get(identifier)
+
+        if item is None:
+            return False
+
+        item.activate(amount)
+        return True
+
+    def deactivate(
+        self,
+        identifier: str,
+        amount: float = 0.1,
+    ) -> bool:
+        """Reduce activation of an existing item."""
+        item = self.get(identifier)
+
+        if item is None:
+            return False
+
+        item.deactivate(amount)
+        return True
+
+    # ------------------------------------------------------------------------
+    # Queries
+    # ------------------------------------------------------------------------
+
+    def active_items(self) -> list[WorkingMemoryItem]:
+        """
+        Return active items ordered by retrieval strength.
+        """
+        self.prune_expired()
+
+        return sorted(
+            self._items.values(),
+            key=lambda item: (
+                item.retrieval_strength,
+                item.last_accessed,
+            ),
+            reverse=True,
+        )
+
+    def by_source(
+        self,
+        source: MemorySource,
+    ) -> list[WorkingMemoryItem]:
+        """Return active items from one source."""
+        return [
+            item
+            for item in self.active_items()
+            if item.source == source
+        ]
+
+    def highest_priority(
+        self,
+        limit: int = 5,
+    ) -> list[WorkingMemoryItem]:
+        """Return the highest-priority active items."""
+        if limit < 1:
+            return []
+
+        return sorted(
+            self.active_items(),
+            key=lambda item: item.priority,
+            reverse=True,
+        )[:limit]
+
+    def most_relevant(
+        self,
+        limit: int = 5,
+    ) -> list[WorkingMemoryItem]:
+        """Return the most relevant active items."""
+        if limit < 1:
+            return []
+
+        return sorted(
+            self.active_items(),
+            key=lambda item: item.relevance,
+            reverse=True,
+        )[:limit]
+
+    # ------------------------------------------------------------------------
+    # Maintenance
+    # ------------------------------------------------------------------------
+
+    def prune_expired(self) -> int:
+        """
+        Remove expired items.
+
+        Returns:
+            Number of removed entries.
+        """
+        expired = [
+            identifier
+            for identifier, item in self._items.items()
+            if item.is_expired()
+        ]
+
+        for identifier in expired:
+            self._items[identifier].status = MemoryStatus.EXPIRED
+            del self._items[identifier]
+
+        return len(expired)
+
+    def remove(
+        self,
+        identifier: str,
+    ) -> bool:
+        """Remove one item from working memory."""
+        identifier = _safe_text(identifier)
+
+        if identifier not in self._items:
+            return False
+
+        del self._items[identifier]
+        return True
+
+    def clear(self) -> None:
+        """Clear the active workspace."""
+        self._items.clear()
+
+    # ------------------------------------------------------------------------
+    # Cognitive load
+    # ------------------------------------------------------------------------
+
+    @property
+    def load(self) -> float:
+        """
+        Return current workspace utilization.
+
+        0.0 = empty.
+
+        1.0 = capacity reached.
+
+        This is storage utilization, not a measurement of human
+        cognitive load.
+        """
+        if self.capacity <= 0:
+            return 1.0
+
+        return _clamp(
+            len(self._items) / self.capacity,
+            0.0,
+            1.0,
+        )
+
+    @property
+    def available_slots(self) -> int:
+        """Return the number of currently available slots."""
+        return max(
+            0,
+            self.capacity - len(self._items),
+        )
+
+    # ------------------------------------------------------------------------
+    # Inspection
+    # ------------------------------------------------------------------------
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """
+        Return an inspectable snapshot of active working memory.
+        """
+        return [
+            item.to_dict()
+            for item in self.active_items()
+        ]
+
+    def summary(self) -> dict[str, Any]:
+        """
+        Return a compact diagnostic summary.
+        """
+        items = self.active_items()
+
+        return {
+            "capacity": self.capacity,
+            "size": len(items),
+            "load": self.load,
+            "available_slots": self.available_slots,
+            "items": [
+                {
+                    "identifier": item.identifier,
+                    "source": item.source.value,
+                    "relevance": item.relevance,
+                    "priority": item.priority,
+                    "activation": item.activation,
+                    "retrieval_strength": item.retrieval_strength,
+                }
+                for item in items
+            ],
+        }
+
+    # ------------------------------------------------------------------------
+    # Persistence boundary
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Serialize the active workspace.
+
+        Persistence itself belongs to a higher-level storage subsystem.
+        """
+        return {
+            "capacity": self.capacity,
+            "max_item_age": self.max_item_age,
+            "items": [
+                item.to_dict()
+                for item in self._items.values()
+            ],
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "WorkingMemory":
+        """Reconstruct working memory from serialized data."""
+        memory = cls(
+            capacity=data.get(
+                "capacity",
+                DEFAULT_CAPACITY,
+            ),
+            max_item_age=data.get(
+                "max_item_age",
+                DEFAULT_MAX_ITEM_AGE,
+            ),
+        )
+
+        for raw in data.get("items", []):
+            try:
+                source = MemorySource(
+                    raw.get(
+                        "source",
+                        MemorySource.UNKNOWN.value,
+                    )
+                )
+            except ValueError:
+                source = MemorySource.UNKNOWN
+
+            try:
+                status = MemoryStatus(
+                    raw.get(
+                        "status",
+                        MemoryStatus.ACTIVE.value,
+                    )
+                )
+            except ValueError:
+                status = MemoryStatus.ACTIVE
+
+            item = WorkingMemoryItem(
+                identifier=raw.get(
+                    "identifier",
+                    "",
+                ),
+                value=raw.get("value"),
+                relevance=raw.get(
+                    "relevance",
+                    0.5,
+                ),
+                priority=raw.get(
+                    "priority",
+                    0.5,
+                ),
+                confidence=raw.get(
+                    "confidence",
+                    0.5,
+                ),
+                salience=raw.get(
+                    "salience",
+                    0.5,
+                ),
+                activation=raw.get(
+                    "activation",
+                    0.5,
+                ),
+                source=source,
+                status=status,
+                access_count=raw.get(
+                    "access_count",
+                    0,
+                ),
+                created_at=raw.get(
+                    "created_at",
+                    time.time(),
+                ),
+                last_accessed=raw.get(
+                    "last_accessed",
+                    time.time(),
+                ),
+                expires_at=raw.get(
+                    "expires_at"
+                ),
+                metadata=raw.get(
+                    "metadata",
+                    {},
+                ),
+            )
+
+            memory._items[item.identifier] = item
+
+        memory.prune_expired()
+
+        while len(memory._items) > memory.capacity:
+            memory._evict_if_needed()
+
+        return memory
+
+    # ------------------------------------------------------------------------
+    # Python protocol
+    # ------------------------------------------------------------------------
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __contains__(
+        self,
+        identifier: str,
+    ) -> bool:
+        return self.contains(identifier)
+
+    def __iter__(self):
+        return iter(self.active_items())
+
+
+# ============================================================================
+# SECTION 6 — WORKING-MEMORY CONTROLLER
+# ============================================================================
+
+class WorkingMemoryController:
+    """
+    Small orchestration boundary around WorkingMemory.
+
+    This class exists so future cognitive orchestration can evolve without
+    forcing every subsystem to directly manipulate the underlying store.
+
+    It intentionally remains thin.
+
+    Attention should decide what deserves focus.
+
+    Working memory should maintain what is currently active.
+
+    Reasoning and planning should consume the workspace.
+
+    A future executive controller can coordinate these systems.
+    """
+
+    def __init__(
+        self,
+        memory: WorkingMemory | None = None,
+    ) -> None:
+        self.memory = (
+            memory
+            if memory is not None
+            else WorkingMemory()
+        )
+
+    def focus(
+        self,
+        identifier: str,
+        value: Any,
+        *,
+        relevance: float = 0.8,
+        priority: float = 0.7,
+        confidence: float = 0.5,
+        salience: float = 0.7,
+        source: MemorySource = MemorySource.ATTENTION,
+        ttl: float | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> WorkingMemoryItem:
+        """
+        Place an attention-selected item into working memory.
+        """
+        return self.memory.add(
+            identifier,
+            value,
+            relevance=relevance,
+            priority=priority,
+            confidence=confidence,
+            salience=salience,
+            activation=1.0,
+            source=source,
+            ttl=ttl,
+            metadata=metadata,
+        )
+
+    def release(
+        self,
+        identifier: str,
+    ) -> bool:
+        """
+        Explicitly release an item from the active workspace.
+        """
+        return self.memory.remove(identifier)
+
+    def refresh_focus(
+        self,
+        identifier: str,
+        *,
+        relevance: float | None = None,
+        priority: float | None = None,
+        activation: float | None = None,
+    ) -> bool:
+        """
+        Refresh the cognitive importance of an existing item.
+        """
+        return (
+            self.memory.update(
+                identifier,
+                relevance=relevance,
+                priority=priority,
+                activation=activation,
+            )
+            is not None
+        )
+
+    def cognitive_snapshot(self) -> dict[str, Any]:
+        """Return the current workspace state."""
+        return self.memory.summary()
+
+
+# ============================================================================
+# SECTION 7 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-free smoke tests.
+
+    The project's dedicated test suite should eventually expand this into
+    a complete behavioral matrix.
+    """
+    results: dict[str, bool] = {}
+
+    memory = WorkingMemory(
+        capacity=3,
+        max_item_age=300.0,
+    )
+
+    first = memory.add(
+        "attention_target",
+        "rain",
+        relevance=0.9,
+        priority=0.9,
+        confidence=0.8,
+        salience=0.8,
+        activation=0.9,
+        source=MemorySource.ATTENTION,
+    )
+
+    results["creation"] = (
+        first.identifier == "attention_target"
+        and memory.contains("attention_target")
+    )
+
+    retrieved = memory.get("attention_target")
+
+    results["retrieval"] = (
+        retrieved is not None
+        and retrieved.access_count == 1
+    )
+
+    memory.update(
+        "attention_target",
+        relevance=1.0,
+        priority=1.0,
+    )
+
+    results["bounded_values"] = (
+        retrieved is not None
+        and 0.0 <= retrieved.relevance <= 1.0
+        and 0.0 <= retrieved.priority <= 1.0
+    )
+
+    memory.add(
+        "second",
+        "wet_ground",
+        relevance=0.5,
+        priority=0.5,
+    )
+
+    memory.add(
+        "third",
+        "clouds",
+        relevance=0.4,
+        priority=0.4,
+    )
+
+    results["capacity"] = (
+        len(memory) <= memory.capacity
+    )
+
+    memory.add(
+        "fourth",
+        "umbrella",
+        relevance=0.1,
+        priority=0.1,
+    )
+
+    results["bounded_capacity"] = (
+        len(memory) == 3
+    )
+
+    controller = WorkingMemoryController(
+        WorkingMemory(capacity=3)
+    )
+
+    controller.focus(
+        "current_goal",
+        "reason_about_weather",
+    )
+
+    results["controller_focus"] = (
+        controller.memory.contains("current_goal")
+    )
+
+    controller.refresh_focus(
+        "current_goal",
+        priority=1.0,
+    )
+
+    results["controller_refresh"] = (
+        controller.memory.peek("current_goal")
+        == "reason_about_weather"
+    )
+
+    snapshot = memory.snapshot()
+
+    results["snapshot"] = (
+        isinstance(snapshot, list)
+        and len(snapshot) == len(memory)
+    )
+
+    serialized = memory.to_dict()
+    restored = WorkingMemory.from_dict(serialized)
+
+    results["round_trip"] = (
+        len(restored) == len(memory)
+    )
+
+    return results
+
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "WorkingMemory self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print("WorkingMemory self-test passed.")

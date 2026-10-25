@@ -1,0 +1,1361 @@
+"""
+Vera Bishop — core/memory/schemas.py
+====================================
+
+Version: 0.1.0
+Status: Memory foundation / schema definitions
+
+Hierarchy position:
+    080  core/memory/__init__.py
+    081  core/memory/autobiographical.py
+    082  core/memory/checkpoints.py
+    083  core/memory/contradictions.py
+    084  core/memory/entity_identity.py
+    085  core/memory/forgetting.py
+    086  core/memory/legacy_adapter.py
+    087  core/memory/provenance.py
+    088  core/memory/retrieval.py
+    089  core/memory/schemas.py          <-- this module
+    090  core/memory/store.py
+
+Purpose
+-------
+Define the canonical, dependency-light data structures used by Vera's
+memory subsystem.
+
+This module establishes contracts between:
+
+    memory creation
+    memory storage
+    memory retrieval
+    provenance
+    contradiction handling
+    forgetting
+    autobiographical memory
+    checkpoints
+    future persistence layers
+
+Architectural rule
+------------------
+Schemas define what a memory IS.
+
+They do not decide:
+
+    whether something is true
+    whether something should be remembered
+    whether something should be forgotten
+    whether a memory should influence a decision
+    what Vera should say
+    what action Vera should execute
+
+Those responsibilities belong to higher-level modules.
+
+Design goals
+------------
+1. Explicit memory contracts.
+2. Stable serialization.
+3. Bounded metadata.
+4. Confidence preservation.
+5. Provenance compatibility.
+6. Contradiction compatibility.
+7. Temporal information.
+8. Deterministic behavior.
+9. Dependency-light implementation.
+10. Forward-compatible schema evolution.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+import time
+from typing import Any, Mapping
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+SCHEMA_VERSION = "0.1.0"
+
+DEFAULT_CONFIDENCE = 0.5
+DEFAULT_IMPORTANCE = 0.5
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+MIN_IMPORTANCE = 0.0
+MAX_IMPORTANCE = 1.0
+
+DEFAULT_MAX_TAGS = 32
+DEFAULT_MAX_METADATA = 64
+
+
+# ============================================================================
+# SECTION 2 — ENUMERATIONS
+# ============================================================================
+
+class MemoryType(str, Enum):
+    """
+    Broad classification of memory.
+    """
+
+    EPISODIC = "episodic"
+    SEMANTIC = "semantic"
+    PROCEDURAL = "procedural"
+    AUTOBIOGRAPHICAL = "autobiographical"
+    WORKING = "working"
+    OBSERVATION = "observation"
+    CONCEPT = "concept"
+    BELIEF = "belief"
+    HYPOTHESIS = "hypothesis"
+    PREFERENCE = "preference"
+    EVENT = "event"
+    UNKNOWN = "unknown"
+
+
+class MemoryStatus(str, Enum):
+    """
+    Lifecycle state of a memory record.
+    """
+
+    ACTIVE = "active"
+    ARCHIVED = "archived"
+    SUPERSEDED = "superseded"
+    DISPUTED = "disputed"
+    FORGOTTEN = "forgotten"
+
+
+class MemorySource(str, Enum):
+    """
+    Broad origin of memory information.
+    """
+
+    USER = "user"
+    SYSTEM = "system"
+    SENSOR = "sensor"
+    PERCEPTION = "perception"
+    INFERENCE = "inference"
+    REASONING = "reasoning"
+    MEMORY = "memory"
+    SIMULATION = "simulation"
+    IMPORT = "import"
+    UNKNOWN = "unknown"
+
+
+class TemporalPrecision(str, Enum):
+    """
+    Precision available for temporal information.
+    """
+
+    EXACT = "exact"
+    APPROXIMATE = "approximate"
+    DATE = "date"
+    RANGE = "range"
+    UNKNOWN = "unknown"
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Clamp a numeric value to a bounded range."""
+    return max(
+        minimum,
+        min(
+            maximum,
+            float(value),
+        ),
+    )
+
+
+def _safe_float(
+    value: Any,
+    default: float,
+) -> float:
+    """Convert arbitrary numeric input into a finite float."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+
+    if not math.isfinite(result):
+        return default
+
+    return result
+
+
+def _safe_timestamp(
+    value: Any,
+    default: float | None = None,
+) -> float:
+    """Normalize timestamps."""
+    if default is None:
+        default = time.time()
+
+    result = _safe_float(
+        value,
+        default,
+    )
+
+    if not math.isfinite(result):
+        return default
+
+    return result
+
+
+def _normalize_string(
+    value: Any,
+) -> str:
+    """Normalize arbitrary values into safe strings."""
+    if value is None:
+        return ""
+
+    return str(value).strip()
+
+
+# ============================================================================
+# SECTION 4 — TEMPORAL INFORMATION
+# ============================================================================
+
+@dataclass(frozen=True)
+class TemporalContext:
+    """
+    Optional temporal information attached to a memory.
+
+    start_time:
+        When the event/information began, when known.
+
+    end_time:
+        When the event/information ended, when known.
+
+    precision:
+        How exact the timestamps are.
+    """
+
+    start_time: float | None = None
+    end_time: float | None = None
+
+    precision: TemporalPrecision = (
+        TemporalPrecision.UNKNOWN
+    )
+
+    def __post_init__(self) -> None:
+        start = (
+            None
+            if self.start_time is None
+            else _safe_timestamp(
+                self.start_time,
+            )
+        )
+
+        end = (
+            None
+            if self.end_time is None
+            else _safe_timestamp(
+                self.end_time,
+            )
+        )
+
+        if (
+            start is not None
+            and end is not None
+            and end < start
+        ):
+            raise ValueError(
+                "end_time cannot precede start_time"
+            )
+
+        object.__setattr__(
+            self,
+            "start_time",
+            start,
+        )
+
+        object.__setattr__(
+            self,
+            "end_time",
+            end,
+        )
+
+    @property
+    def duration(self) -> float | None:
+        """Return duration when both endpoints exist."""
+        if (
+            self.start_time is None
+            or self.end_time is None
+        ):
+            return None
+
+        return self.end_time - self.start_time
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "precision": self.precision.value,
+        }
+
+
+# ============================================================================
+# SECTION 5 — MEMORY REFERENCE
+# ============================================================================
+
+@dataclass(frozen=True)
+class MemoryReference:
+    """
+    Lightweight reference to another memory record.
+
+    References allow relationships between memories without embedding
+    complete copies of other memories.
+    """
+
+    memory_id: str
+
+    relation: str = "related"
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "memory_id",
+            _normalize_string(
+                self.memory_id,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "relation",
+            _normalize_string(
+                self.relation,
+            ) or "related",
+        )
+
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "relation": self.relation,
+            "confidence": self.confidence,
+        }
+
+
+# ============================================================================
+# SECTION 6 — MEMORY RECORD
+# ============================================================================
+
+@dataclass
+class MemoryRecord:
+    """
+    Canonical memory record.
+
+    A MemoryRecord is a data contract.
+
+    It is deliberately broader than any one memory subsystem so that
+    episodic, semantic, procedural, autobiographical, and inferred
+    memories can share a stable representation.
+    """
+
+    memory_id: str
+
+    content: str
+
+    memory_type: MemoryType = MemoryType.UNKNOWN
+
+    source: MemorySource = MemorySource.UNKNOWN
+
+    confidence: float = DEFAULT_CONFIDENCE
+
+    importance: float = DEFAULT_IMPORTANCE
+
+    status: MemoryStatus = MemoryStatus.ACTIVE
+
+    created_at: float = field(
+        default_factory=time.time,
+    )
+
+    updated_at: float = field(
+        default_factory=time.time,
+    )
+
+    accessed_at: float | None = None
+
+    access_count: int = 0
+
+    temporal: TemporalContext | None = None
+
+    tags: list[str] = field(
+        default_factory=list,
+    )
+
+    metadata: dict[str, Any] = field(
+        default_factory=dict,
+    )
+
+    references: list[MemoryReference] = field(
+        default_factory=list,
+    )
+
+    provenance_id: str | None = None
+
+    supersedes: str | None = None
+
+    schema_version: str = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        self.memory_id = _normalize_string(
+            self.memory_id,
+        )
+
+        if not self.memory_id:
+            raise ValueError(
+                "memory_id cannot be empty"
+            )
+
+        self.content = _normalize_string(
+            self.content,
+        )
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.importance = _clamp(
+            self.importance,
+            MIN_IMPORTANCE,
+            MAX_IMPORTANCE,
+        )
+
+        self.created_at = _safe_timestamp(
+            self.created_at,
+        )
+
+        self.updated_at = _safe_timestamp(
+            self.updated_at,
+            default=self.created_at,
+        )
+
+        if self.accessed_at is not None:
+            self.accessed_at = _safe_timestamp(
+                self.accessed_at,
+            )
+
+        self.access_count = max(
+            0,
+            int(self.access_count),
+        )
+
+        self.tags = self._normalize_tags(
+            self.tags,
+        )
+
+        self.metadata = dict(
+            self.metadata or {},
+        )
+
+        self.references = list(
+            self.references or [],
+        )
+
+        if self.provenance_id is not None:
+            self.provenance_id = (
+                _normalize_string(
+                    self.provenance_id,
+                )
+                or None
+            )
+
+        if self.supersedes is not None:
+            self.supersedes = (
+                _normalize_string(
+                    self.supersedes,
+                )
+                or None
+            )
+
+        self.schema_version = (
+            _normalize_string(
+                self.schema_version,
+            )
+            or SCHEMA_VERSION
+        )
+
+    @staticmethod
+    def _normalize_tags(
+        tags: list[str],
+    ) -> list[str]:
+        """
+        Normalize and deduplicate tags while preserving order.
+        """
+        result: list[str] = []
+        seen: set[str] = set()
+
+        for tag in tags or []:
+            normalized = _normalize_string(
+                tag,
+            ).lower()
+
+            if not normalized:
+                continue
+
+            if normalized in seen:
+                continue
+
+            seen.add(
+                normalized,
+            )
+
+            result.append(
+                normalized,
+            )
+
+        return result[
+            :DEFAULT_MAX_TAGS
+        ]
+
+    # ------------------------------------------------------------------------
+    # Memory access
+    # ------------------------------------------------------------------------
+
+    def mark_accessed(
+        self,
+        timestamp: float | None = None,
+    ) -> None:
+        """
+        Record a retrieval/access event.
+
+        This changes memory usage metadata but does not change content.
+        """
+        now = (
+            time.time()
+            if timestamp is None
+            else _safe_timestamp(
+                timestamp,
+            )
+        )
+
+        self.accessed_at = now
+        self.updated_at = now
+        self.access_count += 1
+
+    # ------------------------------------------------------------------------
+    # Tags and metadata
+    # ------------------------------------------------------------------------
+
+    def add_tag(
+        self,
+        tag: str,
+    ) -> bool:
+        """
+        Add one normalized tag.
+        """
+        normalized = _normalize_string(
+            tag,
+        ).lower()
+
+        if not normalized:
+            return False
+
+        if normalized in self.tags:
+            return False
+
+        if len(self.tags) >= DEFAULT_MAX_TAGS:
+            return False
+
+        self.tags.append(
+            normalized,
+        )
+
+        self.updated_at = time.time()
+
+        return True
+
+    def remove_tag(
+        self,
+        tag: str,
+    ) -> bool:
+        """Remove one tag."""
+        normalized = _normalize_string(
+            tag,
+        ).lower()
+
+        if normalized not in self.tags:
+            return False
+
+        self.tags.remove(
+            normalized,
+        )
+
+        self.updated_at = time.time()
+
+        return True
+
+    def set_metadata(
+        self,
+        key: str,
+        value: Any,
+    ) -> bool:
+        """
+        Set one metadata field.
+
+        Metadata remains bounded to avoid uncontrolled schema growth.
+        """
+        normalized = _normalize_string(
+            key,
+        )
+
+        if not normalized:
+            return False
+
+        if (
+            normalized not in self.metadata
+            and len(self.metadata)
+            >= DEFAULT_MAX_METADATA
+        ):
+            return False
+
+        self.metadata[
+            normalized
+        ] = value
+
+        self.updated_at = time.time()
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # References
+    # ------------------------------------------------------------------------
+
+    def add_reference(
+        self,
+        reference: MemoryReference,
+    ) -> bool:
+        """
+        Add a reference if it does not already exist.
+        """
+        for existing in self.references:
+            if (
+                existing.memory_id
+                == reference.memory_id
+                and existing.relation
+                == reference.relation
+            ):
+                return False
+
+        self.references.append(
+            reference,
+        )
+
+        self.updated_at = time.time()
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------------
+
+    def archive(self) -> None:
+        """Move a memory into archived state."""
+        self.status = MemoryStatus.ARCHIVED
+        self.updated_at = time.time()
+
+    def supersede(
+        self,
+        replacement_id: str | None = None,
+    ) -> None:
+        """
+        Mark this memory as superseded.
+
+        The replacement relationship is stored by the newer record;
+        this method only changes this record's lifecycle state.
+        """
+        self.status = MemoryStatus.SUPERSEDED
+
+        if replacement_id is not None:
+            self.metadata[
+                "superseded_by"
+            ] = _normalize_string(
+                replacement_id,
+            )
+
+        self.updated_at = time.time()
+
+    def dispute(self) -> None:
+        """Mark a memory as currently disputed."""
+        self.status = MemoryStatus.DISPUTED
+        self.updated_at = time.time()
+
+    def forget(self) -> None:
+        """
+        Mark a memory as forgotten.
+
+        This does not physically delete the record.
+        """
+        self.status = MemoryStatus.FORGOTTEN
+        self.updated_at = time.time()
+
+    def activate(self) -> None:
+        """Return a memory to active status."""
+        self.status = MemoryStatus.ACTIVE
+        self.updated_at = time.time()
+
+    # ------------------------------------------------------------------------
+    # Scoring helpers
+    # ------------------------------------------------------------------------
+
+    @property
+    def retrieval_priority(self) -> float:
+        """
+        Calculate a bounded baseline priority.
+
+        This is not the retrieval engine's final score.
+        """
+        return _clamp(
+            (
+                self.confidence
+                * 0.60
+            )
+            + (
+                self.importance
+                * 0.40
+            ),
+            0.0,
+            1.0,
+        )
+
+    @property
+    def is_active(self) -> bool:
+        """Return whether the record is active."""
+        return (
+            self.status
+            == MemoryStatus.ACTIVE
+        )
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Serialize into migration-friendly plain data.
+        """
+        return {
+            "memory_id": self.memory_id,
+            "content": self.content,
+            "memory_type": self.memory_type.value,
+            "source": self.source.value,
+            "confidence": self.confidence,
+            "importance": self.importance,
+            "status": self.status.value,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "accessed_at": self.accessed_at,
+            "access_count": self.access_count,
+            "temporal": (
+                None
+                if self.temporal is None
+                else self.temporal.to_dict()
+            ),
+            "tags": list(self.tags),
+            "metadata": dict(self.metadata),
+            "references": [
+                reference.to_dict()
+                for reference in self.references
+            ],
+            "provenance_id": self.provenance_id,
+            "supersedes": self.supersedes,
+            "schema_version": self.schema_version,
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+    ) -> "MemoryRecord":
+        """
+        Reconstruct a MemoryRecord.
+
+        Unknown enum values fall back safely to UNKNOWN/ACTIVE where
+        appropriate rather than crashing an entire memory load.
+        """
+        try:
+            memory_type = MemoryType(
+                data.get(
+                    "memory_type",
+                    MemoryType.UNKNOWN.value,
+                )
+            )
+        except ValueError:
+            memory_type = MemoryType.UNKNOWN
+
+        try:
+            source = MemorySource(
+                data.get(
+                    "source",
+                    MemorySource.UNKNOWN.value,
+                )
+            )
+        except ValueError:
+            source = MemorySource.UNKNOWN
+
+        try:
+            status = MemoryStatus(
+                data.get(
+                    "status",
+                    MemoryStatus.ACTIVE.value,
+                )
+            )
+        except ValueError:
+            status = MemoryStatus.ACTIVE
+
+        temporal_data = data.get(
+            "temporal",
+        )
+
+        temporal = None
+
+        if isinstance(
+            temporal_data,
+            Mapping,
+        ):
+            try:
+                precision = TemporalPrecision(
+                    temporal_data.get(
+                        "precision",
+                        TemporalPrecision.UNKNOWN.value,
+                    )
+                )
+            except ValueError:
+                precision = TemporalPrecision.UNKNOWN
+
+            temporal = TemporalContext(
+                start_time=temporal_data.get(
+                    "start_time",
+                ),
+                end_time=temporal_data.get(
+                    "end_time",
+                ),
+                precision=precision,
+            )
+
+        references: list[MemoryReference] = []
+
+        for raw_reference in data.get(
+            "references",
+            [],
+        ):
+            if not isinstance(
+                raw_reference,
+                Mapping,
+            ):
+                continue
+
+            references.append(
+                MemoryReference(
+                    memory_id=raw_reference.get(
+                        "memory_id",
+                        "",
+                    ),
+                    relation=raw_reference.get(
+                        "relation",
+                        "related",
+                    ),
+                    confidence=raw_reference.get(
+                        "confidence",
+                        DEFAULT_CONFIDENCE,
+                    ),
+                )
+            )
+
+        return cls(
+            memory_id=data.get(
+                "memory_id",
+                "",
+            ),
+            content=data.get(
+                "content",
+                "",
+            ),
+            memory_type=memory_type,
+            source=source,
+            confidence=data.get(
+                "confidence",
+                DEFAULT_CONFIDENCE,
+            ),
+            importance=data.get(
+                "importance",
+                DEFAULT_IMPORTANCE,
+            ),
+            status=status,
+            created_at=data.get(
+                "created_at",
+                time.time(),
+            ),
+            updated_at=data.get(
+                "updated_at",
+                time.time(),
+            ),
+            accessed_at=data.get(
+                "accessed_at",
+            ),
+            access_count=data.get(
+                "access_count",
+                0,
+            ),
+            temporal=temporal,
+            tags=list(
+                data.get(
+                    "tags",
+                    [],
+                )
+            ),
+            metadata=dict(
+                data.get(
+                    "metadata",
+                    {},
+                )
+            ),
+            references=references,
+            provenance_id=data.get(
+                "provenance_id",
+            ),
+            supersedes=data.get(
+                "supersedes",
+            ),
+            schema_version=data.get(
+                "schema_version",
+                SCHEMA_VERSION,
+            ),
+        )
+
+
+# ============================================================================
+# SECTION 7 — SPECIALIZED MEMORY SCHEMAS
+# ============================================================================
+
+@dataclass
+class EventMemory:
+    """
+    Convenience schema for event-oriented memories.
+
+    The canonical MemoryRecord remains the storage contract.
+    """
+
+    memory: MemoryRecord
+
+    event_name: str = ""
+
+    participants: list[str] = field(
+        default_factory=list,
+    )
+
+    location: str | None = None
+
+    outcome: str | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.memory.memory_type
+            == MemoryType.UNKNOWN
+        ):
+            self.memory.memory_type = (
+                MemoryType.EVENT
+            )
+
+        self.event_name = _normalize_string(
+            self.event_name,
+        )
+
+        self.participants = [
+            _normalize_string(
+                participant,
+            )
+            for participant
+            in self.participants
+            if _normalize_string(
+                participant,
+            )
+        ]
+
+        if self.location is not None:
+            self.location = _normalize_string(
+                self.location,
+            ) or None
+
+        if self.outcome is not None:
+            self.outcome = _normalize_string(
+                self.outcome,
+            ) or None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "memory": self.memory.to_dict(),
+            "event_name": self.event_name,
+            "participants": list(
+                self.participants,
+            ),
+            "location": self.location,
+            "outcome": self.outcome,
+        }
+
+
+@dataclass
+class ConceptMemory:
+    """
+    Convenience schema for semantic/concept memories.
+    """
+
+    memory: MemoryRecord
+
+    concept: str = ""
+
+    definition: str = ""
+
+    related_concepts: list[str] = field(
+        default_factory=list,
+    )
+
+    def __post_init__(self) -> None:
+        if (
+            self.memory.memory_type
+            == MemoryType.UNKNOWN
+        ):
+            self.memory.memory_type = (
+                MemoryType.CONCEPT
+            )
+
+        self.concept = _normalize_string(
+            self.concept,
+        )
+
+        self.definition = _normalize_string(
+            self.definition,
+        )
+
+        self.related_concepts = [
+            _normalize_string(
+                item,
+            )
+            for item in self.related_concepts
+            if _normalize_string(
+                item,
+            )
+        ]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "memory": self.memory.to_dict(),
+            "concept": self.concept,
+            "definition": self.definition,
+            "related_concepts": list(
+                self.related_concepts,
+            ),
+        }
+
+
+@dataclass
+class ProceduralMemory:
+    """
+    Convenience schema for procedural knowledge.
+    """
+
+    memory: MemoryRecord
+
+    procedure_name: str = ""
+
+    steps: list[str] = field(
+        default_factory=list,
+    )
+
+    prerequisites: list[str] = field(
+        default_factory=list,
+    )
+
+    expected_result: str | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.memory.memory_type
+            == MemoryType.UNKNOWN
+        ):
+            self.memory.memory_type = (
+                MemoryType.PROCEDURAL
+            )
+
+        self.procedure_name = _normalize_string(
+            self.procedure_name,
+        )
+
+        self.steps = [
+            _normalize_string(
+                step,
+            )
+            for step in self.steps
+            if _normalize_string(
+                step,
+            )
+        ]
+
+        self.prerequisites = [
+            _normalize_string(
+                item,
+            )
+            for item in self.prerequisites
+            if _normalize_string(
+                item,
+            )
+        ]
+
+        if self.expected_result is not None:
+            self.expected_result = (
+                _normalize_string(
+                    self.expected_result,
+                )
+                or None
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "memory": self.memory.to_dict(),
+            "procedure_name": self.procedure_name,
+            "steps": list(self.steps),
+            "prerequisites": list(
+                self.prerequisites,
+            ),
+            "expected_result": self.expected_result,
+        }
+
+
+# ============================================================================
+# SECTION 8 — FACTORY FUNCTIONS
+# ============================================================================
+
+def create_memory(
+    memory_id: str,
+    content: str,
+    *,
+    memory_type: MemoryType = MemoryType.UNKNOWN,
+    source: MemorySource = MemorySource.UNKNOWN,
+    confidence: float = DEFAULT_CONFIDENCE,
+    importance: float = DEFAULT_IMPORTANCE,
+    tags: list[str] | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> MemoryRecord:
+    """
+    Create a canonical MemoryRecord with normalized defaults.
+    """
+    return MemoryRecord(
+        memory_id=memory_id,
+        content=content,
+        memory_type=memory_type,
+        source=source,
+        confidence=confidence,
+        importance=importance,
+        tags=list(
+            tags or [],
+        ),
+        metadata=dict(
+            metadata or {},
+        ),
+    )
+
+
+# ============================================================================
+# SECTION 9 — SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-free schema smoke tests.
+    """
+    results: dict[str, bool] = {}
+
+    memory = create_memory(
+        "memory-001",
+        "Python programming knowledge.",
+        memory_type=MemoryType.SEMANTIC,
+        source=MemorySource.USER,
+        confidence=0.9,
+        importance=0.8,
+        tags=[
+            "Programming",
+            "Python",
+            "Python",
+        ],
+        metadata={
+            "topic": "programming",
+        },
+    )
+
+    results["creation"] = (
+        memory.memory_id
+        == "memory-001"
+        and memory.memory_type
+        == MemoryType.SEMANTIC
+    )
+
+    results["tag_normalization"] = (
+        memory.tags
+        == [
+            "programming",
+            "python",
+        ]
+    )
+
+    results["confidence_bounds"] = (
+        0.0
+        <= memory.confidence
+        <= 1.0
+    )
+
+    memory.add_reference(
+        MemoryReference(
+            memory_id="memory-002",
+            relation="related",
+            confidence=0.8,
+        )
+    )
+
+    results["reference"] = (
+        len(memory.references) == 1
+        and memory.references[0].memory_id
+        == "memory-002"
+    )
+
+    memory.mark_accessed(
+        timestamp=100.0,
+    )
+
+    results["access_tracking"] = (
+        memory.access_count == 1
+        and memory.accessed_at == 100.0
+    )
+
+    temporal = TemporalContext(
+        start_time=100.0,
+        end_time=150.0,
+        precision=TemporalPrecision.EXACT,
+    )
+
+    memory.temporal = temporal
+
+    results["temporal_context"] = (
+        memory.temporal is not None
+        and memory.temporal.duration
+        == 50.0
+    )
+
+    serialized = memory.to_dict()
+
+    restored = MemoryRecord.from_dict(
+        serialized,
+    )
+
+    results["round_trip"] = (
+        restored.memory_id
+        == memory.memory_id
+        and restored.content
+        == memory.content
+        and restored.tags
+        == memory.tags
+        and len(restored.references)
+        == 1
+    )
+
+    event = EventMemory(
+        memory=create_memory(
+            "event-001",
+            "A significant event occurred.",
+        ),
+        event_name="Test Event",
+        participants=["A", "B"],
+        location="Test Location",
+        outcome="Completed",
+    )
+
+    results["event_schema"] = (
+        event.memory.memory_type
+        == MemoryType.EVENT
+        and event.event_name
+        == "Test Event"
+    )
+
+    concept = ConceptMemory(
+        memory=create_memory(
+            "concept-001",
+            "A concept description.",
+        ),
+        concept="Testing",
+        definition="A controlled evaluation.",
+    )
+
+    results["concept_schema"] = (
+        concept.memory.memory_type
+        == MemoryType.CONCEPT
+        and concept.concept
+        == "Testing"
+    )
+
+    procedure = ProceduralMemory(
+        memory=create_memory(
+            "procedure-001",
+            "A procedure.",
+        ),
+        procedure_name="Test Procedure",
+        steps=[
+            "Step one",
+            "Step two",
+        ],
+    )
+
+    results["procedural_schema"] = (
+        procedure.memory.memory_type
+        == MemoryType.PROCEDURAL
+        and len(procedure.steps)
+        == 2
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 10 — MODULE ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "Memory schemas self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print(
+        "Memory schemas self-test passed."
+    )

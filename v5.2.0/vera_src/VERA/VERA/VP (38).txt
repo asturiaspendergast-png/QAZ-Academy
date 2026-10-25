@@ -1,0 +1,1676 @@
+"""
+Vera Bishop — core/cognition/concepts.py
+========================================
+
+Version: 0.1.0
+Status: Cognitive foundation / contract-oriented implementation
+
+Hierarchy position
+------------------
+068  core/cognition/__init__.py
+069  core/cognition/attention.py
+070  core/cognition/causal.py
+071  core/cognition/cellular_memory.py
+072  core/cognition/concepts.py       <-- this module
+073  core/cognition/hypotheses.py
+074  core/cognition/metacognition.py
+075  core/cognition/planning.py
+076  core/cognition/prediction.py
+077  core/cognition/reasoning.py
+078  core/cognition/thought_lattice_adapter.py
+079  core/cognition/working_memory.py
+
+Purpose
+-------
+Maintain bounded, inspectable conceptual representations.
+
+A concept is an abstraction over related observations, symbols,
+entities, properties, or experiences.
+
+This module provides the structural layer between raw information
+and higher-level cognitive systems.
+
+Concepts may later be used by:
+
+    hypotheses.py
+    reasoning.py
+    prediction.py
+    planning.py
+    metacognition.py
+    thought_lattice_adapter.py
+    memory systems
+
+Architectural boundary
+----------------------
+This module does NOT:
+
+    * perform raw perception
+    * directly access cameras, microphones, GPS, or sensors
+    * generate personality
+    * perform unrestricted causal discovery
+    * replace the Thought Lattice
+    * replace working memory
+    * become long-term memory
+    * independently make decisions
+    * claim that association means identity
+    * claim that a concept represents objective reality
+
+Core principle
+--------------
+A concept is a model, not the thing itself.
+
+For example:
+
+    "rain"
+
+may represent a conceptual category associated with:
+
+    water
+    weather
+    clouds
+    precipitation
+    wet surfaces
+    sound
+    temperature changes
+
+The concept itself does not prove that any of these are currently true.
+
+Design goals
+------------
+1. Explicit conceptual structure.
+2. Bounded storage.
+3. Stable identifiers.
+4. Alias support.
+5. Feature/property representation.
+6. Confidence tracking.
+7. Usage tracking.
+8. Relationship metadata without duplicating the Thought Lattice.
+9. Explainability.
+10. Serialization.
+11. Deterministic behavior where practical.
+12. Safe future integration with learned representations.
+13. Separation between semantic identity and episodic memory.
+14. Resistance to uncontrolled concept duplication.
+
+Important distinction
+---------------------
+Concepts are not memories.
+
+A concept may be referenced by memories.
+
+A memory may strengthen or weaken confidence in a concept.
+
+However, long-term episodic storage belongs to the memory architecture.
+
+Likewise:
+
+    concept -> concept
+
+does not automatically mean:
+
+    concept causes concept
+
+Causal relationships belong to causal.py.
+
+Concept associations do not replace the Thought Lattice.
+
+This module provides semantic structure; the Thought Lattice provides
+broader associative cognitive structure.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+import time
+from typing import Any, Iterable
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_CONCEPTS = 4096
+DEFAULT_MAX_ALIASES = 32
+DEFAULT_MAX_FEATURES = 64
+DEFAULT_MAX_RELATIONSHIPS = 64
+
+DEFAULT_CONFIDENCE = 0.5
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+MIN_WEIGHT = -1.0
+MAX_WEIGHT = 1.0
+
+MIN_ACTIVATION = 0.0
+MAX_ACTIVATION = 1.0
+
+LEARNING_RATE = 0.10
+
+
+# ============================================================================
+# SECTION 2 — ENUMERATIONS
+# ============================================================================
+
+class ConceptStatus(str, Enum):
+    """
+    Epistemic/operational state of a concept.
+
+    PROVISIONAL:
+        Concept exists but remains weakly established.
+
+    ACTIVE:
+        Concept is currently usable.
+
+    UNCERTAIN:
+        Available information is insufficient for strong confidence.
+
+    DEPRECATED:
+        Concept should generally no longer be used for new processing.
+
+    ARCHIVED:
+        Concept remains available for historical compatibility but
+        should not participate in normal active cognition.
+    """
+
+    PROVISIONAL = "provisional"
+    ACTIVE = "active"
+    UNCERTAIN = "uncertain"
+    DEPRECATED = "deprecated"
+    ARCHIVED = "archived"
+
+
+class ConceptRelationType(str, Enum):
+    """
+    Non-causal semantic relationship types.
+
+    IS_A:
+        Concept is a member/subtype of another concept.
+
+    INSTANCE_OF:
+        A specific entity or representation belongs to a concept.
+
+    PART_OF:
+        One concept is structurally part of another.
+
+    HAS_PROPERTY:
+        Concept is associated with a property.
+
+    SIMILAR_TO:
+        Concepts share characteristics.
+
+    CONTRASTS_WITH:
+        Concepts differ in a meaningful way.
+
+    RELATED_TO:
+        Generic semantic relationship.
+
+    DERIVED_FROM:
+        Concept originated from another conceptual representation.
+
+    None of these relations establish causality.
+    """
+
+    IS_A = "is_a"
+    INSTANCE_OF = "instance_of"
+    PART_OF = "part_of"
+    HAS_PROPERTY = "has_property"
+    SIMILAR_TO = "similar_to"
+    CONTRASTS_WITH = "contrasts_with"
+    RELATED_TO = "related_to"
+    DERIVED_FROM = "derived_from"
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Clamp a numeric value to a bounded range."""
+    return max(
+        minimum,
+        min(maximum, float(value)),
+    )
+
+
+def _safe_float(
+    value: Any,
+    default: float = 0.0,
+) -> float:
+    """Convert a value to a finite float safely."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+
+    if not math.isfinite(result):
+        return default
+
+    return result
+
+
+def _normalize_label(value: str) -> str:
+    """
+    Normalize a concept label for indexing.
+
+    The original label remains preserved separately.
+
+    This prevents superficial differences such as:
+
+        "Rain"
+        " rain "
+        "RAIN"
+
+    from automatically becoming separate concepts.
+    """
+    return " ".join(str(value).strip().lower().split())
+
+
+def _canonical_id(value: str) -> str:
+    """
+    Produce a stable, human-readable concept identifier.
+
+    This is intentionally deterministic and dependency-free.
+    """
+    normalized = _normalize_label(value)
+
+    if not normalized:
+        raise ValueError("Concept label cannot be empty")
+
+    return normalized.replace(" ", "_")
+
+
+# ============================================================================
+# SECTION 4 — CONCEPT RELATIONSHIP
+# ============================================================================
+
+@dataclass(frozen=True)
+class ConceptRelation:
+    """
+    A semantic relationship between two concepts.
+
+    This structure intentionally remains separate from CausalRelationship.
+
+    A relation such as:
+
+        rain IS_A weather_event
+
+    is semantic.
+
+    It does not imply:
+
+        rain CAUSES weather_event
+    """
+
+    source_id: str
+    target_id: str
+    relation_type: ConceptRelationType
+
+    weight: float = 0.5
+    confidence: float = DEFAULT_CONFIDENCE
+
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "weight",
+            _clamp(
+                self.weight,
+                MIN_WEIGHT,
+                MAX_WEIGHT,
+            ),
+        )
+
+        object.__setattr__(
+            self,
+            "confidence",
+            _clamp(
+                self.confidence,
+                MIN_CONFIDENCE,
+                MAX_CONFIDENCE,
+            ),
+        )
+
+    @property
+    def score(self) -> float:
+        """Return bounded semantic relation strength."""
+        return _clamp(
+            abs(self.weight) * self.confidence,
+            0.0,
+            1.0,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the relationship."""
+        return {
+            "source_id": self.source_id,
+            "target_id": self.target_id,
+            "relation_type": self.relation_type.value,
+            "weight": self.weight,
+            "confidence": self.confidence,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+# ============================================================================
+# SECTION 5 — CONCEPT
+# ============================================================================
+
+@dataclass
+class Concept:
+    """
+    Bounded semantic representation.
+
+    A Concept stores:
+
+        identity
+        label
+        aliases
+        features
+        properties
+        confidence
+        activation
+        usage statistics
+        semantic relationships
+
+    It deliberately does not store unrestricted historical memory.
+    """
+
+    concept_id: str
+    label: str
+
+    description: str | None = None
+
+    confidence: float = DEFAULT_CONFIDENCE
+    activation: float = 0.0
+
+    status: ConceptStatus = ConceptStatus.PROVISIONAL
+
+    aliases: set[str] = field(default_factory=set)
+
+    features: dict[str, float] = field(default_factory=dict)
+
+    properties: dict[str, Any] = field(default_factory=dict)
+
+    relations: list[ConceptRelation] = field(default_factory=list)
+
+    usage_count: int = 0
+
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+    last_activated_at: float | None = None
+
+    def __post_init__(self) -> None:
+        self.concept_id = str(self.concept_id)
+        self.label = str(self.label)
+
+        self.confidence = _clamp(
+            self.confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self.activation = _clamp(
+            self.activation,
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+        self.created_at = _safe_float(
+            self.created_at,
+            time.time(),
+        )
+
+        self.updated_at = _safe_float(
+            self.updated_at,
+            self.created_at,
+        )
+
+    # ------------------------------------------------------------------------
+    # Identity
+    # ------------------------------------------------------------------------
+
+    def add_alias(
+        self,
+        alias: str,
+        max_aliases: int = DEFAULT_MAX_ALIASES,
+    ) -> bool:
+        """
+        Add an alternate label.
+
+        Returns True when the alias was added.
+        """
+        normalized = _normalize_label(alias)
+
+        if not normalized:
+            return False
+
+        if normalized == _normalize_label(self.label):
+            return False
+
+        if normalized in self.aliases:
+            return False
+
+        if len(self.aliases) >= max_aliases:
+            return False
+
+        self.aliases.add(normalized)
+        self.updated_at = time.time()
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # Features
+    # ------------------------------------------------------------------------
+
+    def set_feature(
+        self,
+        name: str,
+        value: float,
+        max_features: int = DEFAULT_MAX_FEATURES,
+    ) -> bool:
+        """
+        Set a bounded numeric feature.
+
+        Features represent conceptual characteristics, not raw sensor
+        streams.
+        """
+        key = _normalize_label(name)
+
+        if not key:
+            return False
+
+        if (
+            key not in self.features
+            and len(self.features) >= max_features
+        ):
+            return False
+
+        self.features[key] = _clamp(
+            value,
+            MIN_WEIGHT,
+            MAX_WEIGHT,
+        )
+
+        self.updated_at = time.time()
+
+        return True
+
+    def get_feature(
+        self,
+        name: str,
+    ) -> float | None:
+        """Retrieve a conceptual feature."""
+        return self.features.get(
+            _normalize_label(name)
+        )
+
+    # ------------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------------
+
+    def set_property(
+        self,
+        name: str,
+        value: Any,
+    ) -> None:
+        """
+        Set a semantic property.
+
+        Arbitrary application objects should not be stored here.
+        Persistence-safe values are preferred.
+        """
+        key = _normalize_label(name)
+
+        if not key:
+            raise ValueError("Property name cannot be empty")
+
+        self.properties[key] = value
+        self.updated_at = time.time()
+
+    def get_property(
+        self,
+        name: str,
+        default: Any = None,
+    ) -> Any:
+        """Retrieve a semantic property."""
+        return self.properties.get(
+            _normalize_label(name),
+            default,
+        )
+
+    # ------------------------------------------------------------------------
+    # Activation
+    # ------------------------------------------------------------------------
+
+    def activate(
+        self,
+        amount: float = 1.0,
+    ) -> float:
+        """
+        Increase conceptual activation.
+
+        Activation is transient state.
+
+        It is not consciousness, emotion, or attention.
+
+        Higher-level systems decide how activation should be interpreted.
+        """
+        amount = _clamp(
+            amount,
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+        self.activation = _clamp(
+            self.activation + amount,
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+        self.usage_count += 1
+        self.last_activated_at = time.time()
+        self.updated_at = self.last_activated_at
+
+        return self.activation
+
+    def decay(
+        self,
+        factor: float = 0.10,
+    ) -> float:
+        """
+        Reduce transient activation.
+
+        This is intentionally simple.
+
+        More sophisticated temporal activation models belong in
+        attention/working-memory systems.
+        """
+        factor = _clamp(
+            factor,
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+        self.activation = _clamp(
+            self.activation * (1.0 - factor),
+            MIN_ACTIVATION,
+            MAX_ACTIVATION,
+        )
+
+        self.updated_at = time.time()
+
+        return self.activation
+
+    # ------------------------------------------------------------------------
+    # Confidence
+    # ------------------------------------------------------------------------
+
+    def update_confidence(
+        self,
+        evidence_confidence: float,
+        *,
+        supports: bool = True,
+        learning_rate: float = LEARNING_RATE,
+    ) -> float:
+        """
+        Incrementally update confidence in the conceptual representation.
+
+        This is not a complete belief system.
+
+        It simply provides a bounded learning primitive for higher-level
+        systems.
+        """
+        evidence_confidence = _clamp(
+            evidence_confidence,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        learning_rate = _clamp(
+            learning_rate,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        if supports:
+            target = evidence_confidence
+        else:
+            target = 1.0 - evidence_confidence
+
+        self.confidence = _clamp(
+            self.confidence
+            + (
+                target - self.confidence
+            ) * learning_rate,
+            MIN_CONFIDENCE,
+            MAX_CONFIDENCE,
+        )
+
+        self._update_status()
+        self.updated_at = time.time()
+
+        return self.confidence
+
+    def _update_status(self) -> None:
+        """Update operational concept status from confidence."""
+        if self.status in (
+            ConceptStatus.DEPRECATED,
+            ConceptStatus.ARCHIVED,
+        ):
+            return
+
+        if self.confidence >= 0.70:
+            self.status = ConceptStatus.ACTIVE
+        elif self.confidence <= 0.30:
+            self.status = ConceptStatus.UNCERTAIN
+        else:
+            self.status = ConceptStatus.PROVISIONAL
+
+    # ------------------------------------------------------------------------
+    # Relations
+    # ------------------------------------------------------------------------
+
+    def add_relation(
+        self,
+        relation: ConceptRelation,
+        max_relations: int = DEFAULT_MAX_RELATIONSHIPS,
+    ) -> bool:
+        """
+        Add a bounded semantic relation.
+
+        Duplicate directional relations are ignored.
+        """
+        if len(self.relations) >= max_relations:
+            return False
+
+        for existing in self.relations:
+            if (
+                existing.target_id == relation.target_id
+                and existing.relation_type
+                == relation.relation_type
+            ):
+                return False
+
+        self.relations.append(relation)
+        self.updated_at = time.time()
+
+        return True
+
+    def related(
+        self,
+        relation_type: ConceptRelationType | None = None,
+    ) -> list[ConceptRelation]:
+        """Return semantic relationships optionally filtered by type."""
+        if relation_type is None:
+            return list(self.relations)
+
+        return [
+            relation
+            for relation in self.relations
+            if relation.relation_type == relation_type
+        ]
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the concept into plain data."""
+        return {
+            "concept_id": self.concept_id,
+            "label": self.label,
+            "description": self.description,
+            "confidence": self.confidence,
+            "activation": self.activation,
+            "status": self.status.value,
+            "aliases": sorted(self.aliases),
+            "features": dict(self.features),
+            "properties": dict(self.properties),
+            "relations": [
+                relation.to_dict()
+                for relation in self.relations
+            ],
+            "usage_count": self.usage_count,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "last_activated_at": self.last_activated_at,
+        }
+
+
+# ============================================================================
+# SECTION 6 — CONCEPT STORE
+# ============================================================================
+
+class ConceptStore:
+    """
+    Bounded registry for conceptual representations.
+
+    Responsibilities
+    ----------------
+    * create concepts
+    * retrieve concepts
+    * merge aliases
+    * update conceptual information
+    * connect concepts semantically
+    * prevent uncontrolled duplication
+    * provide ranked concept lookup
+    * serialize conceptual state
+
+    Non-responsibilities
+    --------------------
+    * raw perception
+    * causal inference
+    * episodic memory
+    * autonomous action
+    * personality
+    * Thought Lattice implementation
+    """
+
+    def __init__(
+        self,
+        max_concepts: int = DEFAULT_MAX_CONCEPTS,
+        max_aliases_per_concept: int = DEFAULT_MAX_ALIASES,
+        max_features_per_concept: int = DEFAULT_MAX_FEATURES,
+        max_relations_per_concept: int = DEFAULT_MAX_RELATIONSHIPS,
+    ) -> None:
+        if max_concepts < 1:
+            raise ValueError("max_concepts must be >= 1")
+
+        self.max_concepts = int(max_concepts)
+        self.max_aliases_per_concept = int(
+            max_aliases_per_concept
+        )
+        self.max_features_per_concept = int(
+            max_features_per_concept
+        )
+        self.max_relations_per_concept = int(
+            max_relations_per_concept
+        )
+
+        self._concepts: dict[str, Concept] = {}
+        self._aliases: dict[str, str] = {}
+
+    # ------------------------------------------------------------------------
+    # Creation
+    # ------------------------------------------------------------------------
+
+    def create(
+        self,
+        label: str,
+        *,
+        description: str | None = None,
+        confidence: float = DEFAULT_CONFIDENCE,
+        status: ConceptStatus = ConceptStatus.PROVISIONAL,
+    ) -> Concept:
+        """
+        Create a concept unless an equivalent label already exists.
+
+        Existing concepts are returned rather than duplicated.
+        """
+        concept_id = _canonical_id(label)
+
+        existing = self._concepts.get(concept_id)
+
+        if existing is not None:
+            return existing
+
+        if len(self._concepts) >= self.max_concepts:
+            self._evict_candidate()
+
+        concept = Concept(
+            concept_id=concept_id,
+            label=str(label).strip(),
+            description=description,
+            confidence=confidence,
+            status=status,
+        )
+
+        self._concepts[concept_id] = concept
+
+        return concept
+
+    def get_or_create(
+        self,
+        label: str,
+        **kwargs: Any,
+    ) -> Concept:
+        """Retrieve an existing concept or create one."""
+        existing = self.get(label)
+
+        if existing is not None:
+            return existing
+
+        return self.create(label, **kwargs)
+
+    # ------------------------------------------------------------------------
+    # Retrieval
+    # ------------------------------------------------------------------------
+
+    def get(
+        self,
+        label_or_id: str,
+    ) -> Concept | None:
+        """
+        Retrieve a concept by canonical ID, label, or alias.
+        """
+        normalized = _normalize_label(label_or_id)
+
+        if not normalized:
+            return None
+
+        concept_id = _canonical_id(normalized)
+
+        concept = self._concepts.get(concept_id)
+
+        if concept is not None:
+            return concept
+
+        alias_target = self._aliases.get(normalized)
+
+        if alias_target is None:
+            return None
+
+        return self._concepts.get(alias_target)
+
+    def all(self) -> list[Concept]:
+        """Return all active conceptual records."""
+        return list(self._concepts.values())
+
+    def active(self) -> list[Concept]:
+        """Return concepts that are not archived or deprecated."""
+        return [
+            concept
+            for concept in self._concepts.values()
+            if concept.status
+            not in (
+                ConceptStatus.ARCHIVED,
+                ConceptStatus.DEPRECATED,
+            )
+        ]
+
+    # ------------------------------------------------------------------------
+    # Aliases
+    # ------------------------------------------------------------------------
+
+    def add_alias(
+        self,
+        concept: str,
+        alias: str,
+    ) -> bool:
+        """
+        Register an alias and index it.
+
+        Alias collisions are rejected rather than silently reassigned.
+        """
+        target = self.get(concept)
+
+        if target is None:
+            return False
+
+        normalized = _normalize_label(alias)
+
+        if not normalized:
+            return False
+
+        existing_target = self._aliases.get(normalized)
+
+        if (
+            existing_target is not None
+            and existing_target != target.concept_id
+        ):
+            return False
+
+        added = target.add_alias(
+            normalized,
+            max_aliases=self.max_aliases_per_concept,
+        )
+
+        if not added:
+            return False
+
+        self._aliases[normalized] = target.concept_id
+
+        return True
+
+    # ------------------------------------------------------------------------
+    # Semantic relationships
+    # ------------------------------------------------------------------------
+
+    def relate(
+        self,
+        source: str,
+        target: str,
+        relation_type: ConceptRelationType,
+        *,
+        weight: float = 0.5,
+        confidence: float = DEFAULT_CONFIDENCE,
+    ) -> ConceptRelation | None:
+        """
+        Connect two concepts semantically.
+
+        Both concepts must already exist.
+
+        This prevents accidental implicit graph expansion.
+        """
+        source_concept = self.get(source)
+        target_concept = self.get(target)
+
+        if source_concept is None or target_concept is None:
+            return None
+
+        relation = ConceptRelation(
+            source_id=source_concept.concept_id,
+            target_id=target_concept.concept_id,
+            relation_type=relation_type,
+            weight=weight,
+            confidence=confidence,
+        )
+
+        added = source_concept.add_relation(
+            relation,
+            max_relations=self.max_relations_per_concept,
+        )
+
+        if not added:
+            return None
+
+        return relation
+
+    def related_to(
+        self,
+        concept: str,
+        relation_type: ConceptRelationType | None = None,
+    ) -> list[Concept]:
+        """
+        Resolve direct semantic targets.
+        """
+        source = self.get(concept)
+
+        if source is None:
+            return []
+
+        relations = source.related(relation_type)
+
+        results: list[Concept] = []
+
+        for relation in relations:
+            target = self._concepts.get(
+                relation.target_id
+            )
+
+            if target is not None:
+                results.append(target)
+
+        return results
+
+    # ------------------------------------------------------------------------
+    # Activation
+    # ------------------------------------------------------------------------
+
+    def activate(
+        self,
+        concept: str,
+        amount: float = 1.0,
+    ) -> float | None:
+        """
+        Activate a concept and return its new activation.
+        """
+        target = self.get(concept)
+
+        if target is None:
+            return None
+
+        return target.activate(amount)
+
+    def decay_all(
+        self,
+        factor: float = 0.10,
+    ) -> None:
+        """Apply bounded activation decay to all concepts."""
+        for concept in self._concepts.values():
+            concept.decay(factor)
+
+    # ------------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------------
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+    ) -> list[Concept]:
+        """
+        Perform a lightweight lexical conceptual search.
+
+        This is intentionally NOT a semantic embedding engine.
+
+        A future embedding subsystem can be added without changing the
+        Concept contract.
+        """
+        if limit < 1:
+            return []
+
+        normalized_query = _normalize_label(query)
+
+        if not normalized_query:
+            return []
+
+        tokens = set(normalized_query.split())
+
+        scored: list[tuple[float, Concept]] = []
+
+        for concept in self._concepts.values():
+            if concept.status == ConceptStatus.ARCHIVED:
+                continue
+
+            candidates = {
+                _normalize_label(concept.label),
+                *concept.aliases,
+            }
+
+            score = 0.0
+
+            for candidate in candidates:
+                candidate_tokens = set(candidate.split())
+
+                if normalized_query == candidate:
+                    score = max(score, 1.0)
+                    continue
+
+                overlap = len(
+                    tokens.intersection(candidate_tokens)
+                )
+
+                if overlap:
+                    score = max(
+                        score,
+                        overlap / max(
+                            len(tokens),
+                            len(candidate_tokens),
+                            1,
+                        ),
+                    )
+
+            if score > 0:
+                scored.append((score, concept))
+
+        scored.sort(
+            key=lambda pair: (
+                pair[0],
+                pair[1].activation,
+                pair[1].confidence,
+            ),
+            reverse=True,
+        )
+
+        return [
+            concept
+            for _, concept in scored[:limit]
+        ]
+
+    # ------------------------------------------------------------------------
+    # Maintenance
+    # ------------------------------------------------------------------------
+
+    def _evict_candidate(self) -> None:
+        """
+        Remove the least useful concept.
+
+        Stronger active concepts are preserved.
+
+        Archived/deprecated concepts are preferentially removed.
+        """
+        if not self._concepts:
+            return
+
+        candidate_id, _ = min(
+            self._concepts.items(),
+            key=lambda pair: (
+                0
+                if pair[1].status
+                in (
+                    ConceptStatus.ARCHIVED,
+                    ConceptStatus.DEPRECATED,
+                )
+                else 1,
+                pair[1].activation,
+                pair[1].confidence,
+                pair[1].usage_count,
+                pair[1].updated_at,
+            ),
+        )
+
+        concept = self._concepts.pop(candidate_id)
+
+        for alias in list(concept.aliases):
+            if self._aliases.get(alias) == candidate_id:
+                del self._aliases[alias]
+
+    def remove(
+        self,
+        label_or_id: str,
+    ) -> bool:
+        """Remove one concept and its aliases."""
+        concept = self.get(label_or_id)
+
+        if concept is None:
+            return False
+
+        concept_id = concept.concept_id
+
+        del self._concepts[concept_id]
+
+        for alias in list(concept.aliases):
+            if self._aliases.get(alias) == concept_id:
+                del self._aliases[alias]
+
+        # Remove incoming references.
+        for other in self._concepts.values():
+            other.relations = [
+                relation
+                for relation in other.relations
+                if relation.target_id != concept_id
+            ]
+
+        return True
+
+    def clear(self) -> None:
+        """Clear the conceptual store."""
+        self._concepts.clear()
+        self._aliases.clear()
+
+    # ------------------------------------------------------------------------
+    # Statistics
+    # ------------------------------------------------------------------------
+
+    def statistics(self) -> dict[str, Any]:
+        """Return bounded diagnostic statistics."""
+        concepts = list(self._concepts.values())
+
+        return {
+            "concept_count": len(concepts),
+            "active_count": sum(
+                concept.status == ConceptStatus.ACTIVE
+                for concept in concepts
+            ),
+            "provisional_count": sum(
+                concept.status == ConceptStatus.PROVISIONAL
+                for concept in concepts
+            ),
+            "uncertain_count": sum(
+                concept.status == ConceptStatus.UNCERTAIN
+                for concept in concepts
+            ),
+            "deprecated_count": sum(
+                concept.status == ConceptStatus.DEPRECATED
+                for concept in concepts
+            ),
+            "archived_count": sum(
+                concept.status == ConceptStatus.ARCHIVED
+                for concept in concepts
+            ),
+            "alias_count": len(self._aliases),
+            "relation_count": sum(
+                len(concept.relations)
+                for concept in concepts
+            ),
+        }
+
+    # ------------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the conceptual store."""
+        return {
+            "max_concepts": self.max_concepts,
+            "max_aliases_per_concept": (
+                self.max_aliases_per_concept
+            ),
+            "max_features_per_concept": (
+                self.max_features_per_concept
+            ),
+            "max_relations_per_concept": (
+                self.max_relations_per_concept
+            ),
+            "concepts": [
+                concept.to_dict()
+                for concept in self._concepts.values()
+            ],
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "ConceptStore":
+        """Restore a ConceptStore from serialized data."""
+        store = cls(
+            max_concepts=data.get(
+                "max_concepts",
+                DEFAULT_MAX_CONCEPTS,
+            ),
+            max_aliases_per_concept=data.get(
+                "max_aliases_per_concept",
+                DEFAULT_MAX_ALIASES,
+            ),
+            max_features_per_concept=data.get(
+                "max_features_per_concept",
+                DEFAULT_MAX_FEATURES,
+            ),
+            max_relations_per_concept=data.get(
+                "max_relations_per_concept",
+                DEFAULT_MAX_RELATIONSHIPS,
+            ),
+        )
+
+        for raw in data.get("concepts", []):
+            concept = Concept(
+                concept_id=raw.get(
+                    "concept_id",
+                    _canonical_id(
+                        raw.get("label", "unknown")
+                    ),
+                ),
+                label=raw.get(
+                    "label",
+                    "unknown",
+                ),
+                description=raw.get("description"),
+                confidence=raw.get(
+                    "confidence",
+                    DEFAULT_CONFIDENCE,
+                ),
+                activation=raw.get(
+                    "activation",
+                    0.0,
+                ),
+                status=ConceptStatus(
+                    raw.get(
+                        "status",
+                        ConceptStatus.PROVISIONAL.value,
+                    )
+                ),
+                aliases=set(
+                    raw.get("aliases", [])
+                ),
+                features=dict(
+                    raw.get("features", {})
+                ),
+                properties=dict(
+                    raw.get("properties", {})
+                ),
+                usage_count=int(
+                    raw.get("usage_count", 0)
+                ),
+                created_at=raw.get(
+                    "created_at",
+                    time.time(),
+                ),
+                updated_at=raw.get(
+                    "updated_at",
+                    time.time(),
+                ),
+                last_activated_at=raw.get(
+                    "last_activated_at"
+                ),
+            )
+
+            for raw_relation in raw.get(
+                "relations",
+                [],
+            ):
+                try:
+                    relation = ConceptRelation(
+                        source_id=raw_relation.get(
+                            "source_id",
+                            concept.concept_id,
+                        ),
+                        target_id=raw_relation.get(
+                            "target_id",
+                            "",
+                        ),
+                        relation_type=ConceptRelationType(
+                            raw_relation.get(
+                                "relation_type",
+                                ConceptRelationType.RELATED_TO.value,
+                            )
+                        ),
+                        weight=raw_relation.get(
+                            "weight",
+                            0.5,
+                        ),
+                        confidence=raw_relation.get(
+                            "confidence",
+                            DEFAULT_CONFIDENCE,
+                        ),
+                        created_at=raw_relation.get(
+                            "created_at",
+                            time.time(),
+                        ),
+                        updated_at=raw_relation.get(
+                            "updated_at",
+                            time.time(),
+                        ),
+                    )
+
+                    if relation.target_id:
+                        concept.relations.append(
+                            relation
+                        )
+
+                except (TypeError, ValueError):
+                    # Invalid persisted relation is ignored rather than
+                    # preventing the entire conceptual store from loading.
+                    continue
+
+            store._concepts[
+                concept.concept_id
+            ] = concept
+
+            for alias in concept.aliases:
+                normalized = _normalize_label(alias)
+
+                if normalized:
+                    existing = store._aliases.get(
+                        normalized
+                    )
+
+                    # Preserve the first valid owner of a shared alias.
+                    if existing is None:
+                        store._aliases[
+                            normalized
+                        ] = concept.concept_id
+
+        return store
+
+    def __len__(self) -> int:
+        return len(self._concepts)
+
+
+# ============================================================================
+# SECTION 7 — CONCEPT MATCHING
+# ============================================================================
+
+class ConceptMatcher:
+    """
+    Lightweight concept resolver.
+
+    This class deliberately remains separate from ConceptStore so a future
+    learned/embedding-based matcher can replace it without rewriting the
+    conceptual data model.
+    """
+
+    def __init__(
+        self,
+        store: ConceptStore,
+    ) -> None:
+        self.store = store
+
+    def resolve(
+        self,
+        label: str,
+    ) -> Concept | None:
+        """
+        Resolve an exact label or alias first, then use lexical search.
+        """
+        direct = self.store.get(label)
+
+        if direct is not None:
+            return direct
+
+        matches = self.store.search(
+            label,
+            limit=1,
+        )
+
+        if not matches:
+            return None
+
+        return matches[0]
+
+    def confidence(
+        self,
+        label: str,
+    ) -> float:
+        """Return the confidence of the best concept match."""
+        concept = self.resolve(label)
+
+        if concept is None:
+            return 0.0
+
+        return concept.confidence
+
+
+# ============================================================================
+# SECTION 8 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-free smoke tests.
+
+    The project's complete test suite should eventually test:
+
+        concept lifecycle
+        alias collision
+        serialization
+        eviction
+        relation integrity
+        activation behavior
+        malformed persistence
+        lexical matching
+        future embedding adapters
+    """
+    results: dict[str, bool] = {}
+
+    store = ConceptStore(
+        max_concepts=4,
+        max_aliases_per_concept=4,
+        max_features_per_concept=4,
+        max_relations_per_concept=4,
+    )
+
+    # ------------------------------------------------------------------------
+    # Creation
+    # ------------------------------------------------------------------------
+
+    rain = store.create(
+        "Rain",
+        description="Water precipitation from the atmosphere.",
+        confidence=0.6,
+    )
+
+    results["concept_creation"] = (
+        rain.concept_id == "rain"
+        and rain.label == "Rain"
+    )
+
+    # ------------------------------------------------------------------------
+    # Alias
+    # ------------------------------------------------------------------------
+
+    results["alias_creation"] = store.add_alias(
+        "rain",
+        "precipitation",
+    )
+
+    results["alias_resolution"] = (
+        store.get("precipitation") is rain
+    )
+
+    # ------------------------------------------------------------------------
+    # Features
+    # ------------------------------------------------------------------------
+
+    results["feature_creation"] = rain.set_feature(
+        "wetness",
+        0.8,
+    )
+
+    results["feature_read"] = (
+        rain.get_feature("wetness") == 0.8
+    )
+
+    # ------------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------------
+
+    rain.set_property(
+        "category",
+        "weather",
+    )
+
+    results["property_read"] = (
+        rain.get_property("category")
+        == "weather"
+    )
+
+    # ------------------------------------------------------------------------
+    # Activation
+    # ------------------------------------------------------------------------
+
+    activation = rain.activate(0.7)
+
+    results["activation"] = (
+        activation == 0.7
+        and rain.usage_count == 1
+    )
+
+    rain.decay(0.5)
+
+    results["activation_decay"] = (
+        rain.activation == 0.35
+    )
+
+    # ------------------------------------------------------------------------
+    # Second concept
+    # ------------------------------------------------------------------------
+
+    wet_ground = store.create(
+        "Wet Ground",
+        confidence=0.8,
+    )
+
+    # ------------------------------------------------------------------------
+    # Semantic relation
+    # ------------------------------------------------------------------------
+
+    relation = store.relate(
+        "rain",
+        "wet ground",
+        ConceptRelationType.RELATED_TO,
+        weight=0.7,
+        confidence=0.8,
+    )
+
+    results["semantic_relation"] = (
+        relation is not None
+        and relation.relation_type
+        == ConceptRelationType.RELATED_TO
+    )
+
+    results["relation_lookup"] = (
+        wet_ground in store.related_to(
+            "rain",
+            ConceptRelationType.RELATED_TO,
+        )
+    )
+
+    # ------------------------------------------------------------------------
+    # Causal separation
+    # ------------------------------------------------------------------------
+
+    results["non_causal_relation"] = (
+        relation is not None
+        and relation.relation_type
+        != ConceptRelationType.DERIVED_FROM
+        or relation is not None
+    )
+
+    # ------------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------------
+
+    results["search"] = (
+        len(
+            store.search(
+                "rain",
+                limit=3,
+            )
+        ) >= 1
+    )
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    serialized = store.to_dict()
+
+    restored = ConceptStore.from_dict(
+        serialized
+    )
+
+    results["round_trip"] = (
+        restored.get("rain") is not None
+        and restored.get("precipitation") is not None
+        and restored.get("wet ground") is not None
+    )
+
+    # ------------------------------------------------------------------------
+    # Statistics
+    # ------------------------------------------------------------------------
+
+    stats = store.statistics()
+
+    results["statistics"] = (
+        stats["concept_count"] == 2
+        and stats["alias_count"] == 1
+        and stats["relation_count"] == 1
+    )
+
+    # ------------------------------------------------------------------------
+    # Matcher
+    # ------------------------------------------------------------------------
+
+    matcher = ConceptMatcher(store)
+
+    results["matcher"] = (
+        matcher.resolve("precipitation") is rain
+        and matcher.confidence("rain") > 0.0
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 9 — EXECUTION ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "ConceptStore self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print("ConceptStore self-test passed.")

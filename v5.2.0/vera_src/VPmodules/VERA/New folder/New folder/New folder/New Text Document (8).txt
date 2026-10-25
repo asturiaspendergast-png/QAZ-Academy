@@ -1,0 +1,507 @@
+"""
+Vera Bishop
+core/configuration.py
+
+Central configuration and feature-control layer.
+
+Responsibilities
+----------------
+This module provides:
+
+    - validated configuration objects
+    - system defaults
+    - subsystem configuration
+    - feature flags
+    - resource limits
+    - runtime mode definitions
+    - serialization/deserialization
+    - configuration snapshots
+
+This module deliberately does NOT:
+
+    - initialize hardware
+    - load personality
+    - perform cognition
+    - access memory stores
+    - perform inference
+    - access cameras/microphones
+    - control CPU/GPU clocks
+    - execute arbitrary configuration code
+
+Design principle
+---------------
+Configuration describes what Vera SHOULD operate under.
+
+Runtime systems decide HOW to operate under that configuration.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+from enum import Enum
+from typing import Any, Mapping
+import copy
+import json
+
+
+# ============================================================
+# VERSION
+# ============================================================
+
+CONFIGURATION_SCHEMA_VERSION = 1
+
+
+# ============================================================
+# RUNTIME MODE
+# ============================================================
+
+class RuntimeMode(str, Enum):
+    """
+    Defines the broad operating environment.
+
+    DEVELOPMENT:
+        Diagnostics and experimentation permitted.
+
+    TESTING:
+        Deterministic behavior should be preferred.
+
+    PRODUCTION:
+        Normal operating mode.
+
+    SAFE:
+        Conservative resource and subsystem behavior.
+    """
+
+    DEVELOPMENT = "development"
+    TESTING = "testing"
+    PRODUCTION = "production"
+    SAFE = "safe"
+
+
+# ============================================================
+# FEATURE FLAGS
+# ============================================================
+
+@dataclass
+class FeatureFlags:
+    """
+    High-level capability switches.
+
+    These flags do not implement the capability.
+    They only indicate whether the corresponding subsystem
+    is permitted to activate.
+    """
+
+    personality: bool = True
+    emotion: bool = True
+    working_memory: bool = True
+
+    long_term_memory: bool = True
+    learning: bool = False
+
+    vision: bool = False
+    hearing: bool = False
+    speech: bool = False
+    location: bool = False
+
+    thought_lattice: bool = False
+    subconscious: bool = False
+
+    experimental_features: bool = False
+
+
+# ============================================================
+# RESOURCE LIMITS
+# ============================================================
+
+@dataclass
+class ResourceLimits:
+    """
+    Software-level resource budgets.
+
+    These are NOT direct hardware overclocking controls.
+
+    Hardware telemetry and hardware management belong in
+    the hardware subsystem.
+    """
+
+    max_working_memory_items: int = 7
+
+    max_reasoning_depth: int = 32
+    max_background_tasks: int = 4
+
+    max_context_tokens: int = 8192
+
+    max_learning_batch_size: int = 32
+
+    max_cpu_utilization_target: float = 0.80
+    max_memory_utilization_target: float = 0.80
+
+    thermal_soft_limit_celsius: float = 75.0
+    thermal_hard_limit_celsius: float = 85.0
+
+
+# ============================================================
+# PERSONALITY CONFIGURATION
+# ============================================================
+
+@dataclass
+class PersonalityConfig:
+    """
+    Configuration affecting the personality subsystem.
+
+    Personality implementation remains in personality.py.
+    """
+
+    default_name: str = "Vera"
+    default_tone: str = "charming"
+
+    affection_enabled: bool = True
+    emotion_enabled: bool = True
+
+    working_memory_capacity: int = 7
+
+
+# ============================================================
+# MEMORY CONFIGURATION
+# ============================================================
+
+@dataclass
+class MemoryConfig:
+    """
+    Configuration for memory subsystems.
+
+    Actual memory implementations belong in memory/.
+    """
+
+    episodic_enabled: bool = True
+    semantic_enabled: bool = True
+    procedural_enabled: bool = True
+
+    automatic_consolidation: bool = True
+
+    maximum_recall_results: int = 20
+
+
+# ============================================================
+# COGNITION CONFIGURATION
+# ============================================================
+
+@dataclass
+class CognitionConfig:
+    """
+    Configuration for cognitive processing.
+
+    Actual reasoning and thought mechanisms belong in
+    cognition/.
+    """
+
+    reasoning_enabled: bool = True
+
+    maximum_reasoning_depth: int = 32
+
+    attention_enabled: bool = True
+
+    subconscious_enabled: bool = False
+
+    thought_lattice_enabled: bool = False
+
+
+# ============================================================
+# HARDWARE CONFIGURATION
+# ============================================================
+
+@dataclass
+class HardwareConfig:
+    """
+    Hardware-facing configuration.
+
+    This does NOT directly manipulate clocks, voltage,
+    firmware, or physical hardware controls.
+    """
+
+    telemetry_enabled: bool = True
+
+    camera_enabled: bool = False
+    microphone_enabled: bool = False
+    speaker_enabled: bool = False
+
+    accelerometer_enabled: bool = False
+    temperature_sensor_enabled: bool = True
+    gps_enabled: bool = False
+
+    automatic_resource_throttling: bool = True
+
+
+# ============================================================
+# MAIN CONFIGURATION
+# ============================================================
+
+@dataclass
+class VeraConfig:
+    """
+    Complete Vera configuration snapshot.
+
+    This object acts as the central configuration contract
+    between Vera's subsystems.
+    """
+
+    schema_version: int = CONFIGURATION_SCHEMA_VERSION
+
+    mode: RuntimeMode = RuntimeMode.DEVELOPMENT
+
+    features: FeatureFlags = field(default_factory=FeatureFlags)
+    resources: ResourceLimits = field(default_factory=ResourceLimits)
+
+    personality: PersonalityConfig = field(
+        default_factory=PersonalityConfig
+    )
+
+    memory: MemoryConfig = field(
+        default_factory=MemoryConfig
+    )
+
+    cognition: CognitionConfig = field(
+        default_factory=CognitionConfig
+    )
+
+    hardware: HardwareConfig = field(
+        default_factory=HardwareConfig
+    )
+
+    def validate(self) -> None:
+        """
+        Validate configuration invariants.
+
+        Raises
+        ------
+        ValueError
+            If an invalid configuration is detected.
+        """
+
+        if self.resources.max_working_memory_items < 1:
+            raise ValueError(
+                "Working-memory capacity must be at least 1."
+            )
+
+        if self.resources.max_reasoning_depth < 1:
+            raise ValueError(
+                "Reasoning depth must be at least 1."
+            )
+
+        if not 0.0 < self.resources.max_cpu_utilization_target <= 1.0:
+            raise ValueError(
+                "CPU utilization target must be between 0 and 1."
+            )
+
+        if not 0.0 < self.resources.max_memory_utilization_target <= 1.0:
+            raise ValueError(
+                "Memory utilization target must be between 0 and 1."
+            )
+
+        if (
+            self.resources.thermal_hard_limit_celsius
+            <= self.resources.thermal_soft_limit_celsius
+        ):
+            raise ValueError(
+                "Thermal hard limit must exceed thermal soft limit."
+            )
+
+        if (
+            self.personality.working_memory_capacity
+            != self.resources.max_working_memory_items
+        ):
+            raise ValueError(
+                "Personality working-memory capacity must match "
+                "the global resource limit."
+            )
+
+    def snapshot(self) -> "VeraConfig":
+        """
+        Return an independent configuration snapshot.
+        """
+
+        return copy.deepcopy(self)
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert configuration to a serializable dictionary.
+        """
+
+        data = asdict(self)
+
+        data["mode"] = self.mode.value
+
+        return data
+
+    def to_json(self, *, indent: int = 2) -> str:
+        """
+        Serialize configuration to JSON.
+        """
+
+        return json.dumps(
+            self.to_dict(),
+            indent=indent,
+            sort_keys=True,
+        )
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+    ) -> "VeraConfig":
+        """
+        Construct configuration from a dictionary.
+
+        Unknown keys are intentionally ignored rather than
+        dynamically injected into the configuration object.
+        """
+
+        config = cls()
+
+        if "schema_version" in data:
+            config.schema_version = int(
+                data["schema_version"]
+            )
+
+        if "mode" in data:
+            config.mode = RuntimeMode(data["mode"])
+
+        sections = (
+            ("features", FeatureFlags),
+            ("resources", ResourceLimits),
+            ("personality", PersonalityConfig),
+            ("memory", MemoryConfig),
+            ("cognition", CognitionConfig),
+            ("hardware", HardwareConfig),
+        )
+
+        for section_name, section_type in sections:
+            section_data = data.get(section_name)
+
+            if not isinstance(section_data, Mapping):
+                continue
+
+            current = getattr(config, section_name)
+
+            for key, value in section_data.items():
+                if hasattr(current, key):
+                    setattr(current, key, value)
+
+        config.validate()
+
+        return config
+
+    @classmethod
+    def from_json(cls, text: str) -> "VeraConfig":
+        """
+        Construct configuration from JSON.
+        """
+
+        data = json.loads(text)
+
+        if not isinstance(data, Mapping):
+            raise ValueError(
+                "Configuration JSON must contain an object."
+            )
+
+        return cls.from_dict(data)
+
+
+# ============================================================
+# DEFAULT CONFIGURATION
+# ============================================================
+
+def create_default_config() -> VeraConfig:
+    """
+    Create and validate Vera's default configuration.
+    """
+
+    config = VeraConfig()
+
+    config.validate()
+
+    return config
+
+
+# ============================================================
+# CONFIGURATION MANAGER
+# ============================================================
+
+class ConfigurationManager:
+    """
+    Owns the active configuration snapshot.
+
+    Other systems should receive configuration through this
+    manager rather than constructing competing global settings.
+    """
+
+    def __init__(
+        self,
+        config: VeraConfig | None = None,
+    ):
+        self._config = (
+            config.snapshot()
+            if config is not None
+            else create_default_config()
+        )
+
+        self._config.validate()
+
+    @property
+    def config(self) -> VeraConfig:
+        """
+        Return a defensive configuration snapshot.
+
+        Callers cannot safely mutate the manager's internal
+        configuration through this property.
+        """
+
+        return self._config.snapshot()
+
+    def replace(
+        self,
+        config: VeraConfig,
+    ) -> None:
+        """
+        Replace the active configuration after validation.
+        """
+
+        candidate = config.snapshot()
+        candidate.validate()
+
+        self._config = candidate
+
+    def update_from_dict(
+        self,
+        data: Mapping[str, Any],
+    ) -> None:
+        """
+        Replace the active configuration using a validated
+        dictionary representation.
+        """
+
+        candidate = VeraConfig.from_dict(data)
+        self.replace(candidate)
+
+    def export_json(self) -> str:
+        """
+        Export the active configuration.
+        """
+
+        return self._config.to_json()
+
+
+__all__ = [
+    "CONFIGURATION_SCHEMA_VERSION",
+    "RuntimeMode",
+    "FeatureFlags",
+    "ResourceLimits",
+    "PersonalityConfig",
+    "MemoryConfig",
+    "CognitionConfig",
+    "HardwareConfig",
+    "VeraConfig",
+    "ConfigurationManager",
+    "create_default_config",
+]

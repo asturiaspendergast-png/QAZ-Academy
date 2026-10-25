@@ -1,0 +1,27 @@
+              Cognitive RESOURCE GOVERNOR
+                       │
+          ┌────────────┼────────────┐
+          ▼            ▼            ▼
+       CPU/RAM       Thermal       Battery
+          │            │            │
+          └────────────┼────────────┘
+                       ▼
+                PROCESSING MODE
+                       │
+       ┌───────────────┼────────────────┐
+       ▼               ▼                ▼
+    NORMAL          ELEVATED         HIGH_LOAD
+       │               │                │
+       ▼               ▼                ▼
+   Full system     More throughput    Selective
+   operation       allowed            processing
+                       │
+                       ▼
+                  MAX_SAFE
+                       │
+                       ▼
+               THERMAL/SAFETY
+                   GOVERNOR
+                       │
+                       ▼
+             EMERGENCY THROTTLE

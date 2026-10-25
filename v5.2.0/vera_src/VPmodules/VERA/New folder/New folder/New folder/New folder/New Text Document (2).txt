@@ -1,0 +1,636 @@
+"""
+logging.py
+----------
+
+Vera's centralized logging and diagnostic event layer.
+
+Purpose
+-------
+Provide one consistent interface for recording system events.
+
+This module is deliberately separated from:
+    - cognition
+    - personality
+    - memory
+    - perception
+    - hardware control
+    - safety decisions
+
+It records what those systems report.
+
+Architecture
+------------
+Other modules should communicate with the logging layer rather than
+implementing their own incompatible logging conventions.
+
+Design goals
+------------
+- Dependency-light
+- Structured events
+- Human-readable output
+- Machine-readable records
+- Multiple severity levels
+- Subsystem identification
+- Correlation IDs
+- Exception capture
+- Configuration-driven behavior
+- Testable
+- Thread-safe through Python's standard logging facilities
+- No hidden intelligence
+- No automatic corrective actions
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+from datetime import datetime, timezone
+from enum import Enum
+import json
+import logging as std_logging
+from pathlib import Path
+import traceback
+import uuid
+from typing import Any, Dict, Optional
+
+
+# ============================================================
+# VERSION
+# ============================================================
+
+LOGGING_SCHEMA_VERSION = 1
+
+
+# ============================================================
+# LOG LEVELS
+# ============================================================
+
+class LogLevel(str, Enum):
+    """
+    Vera's supported diagnostic severity levels.
+
+    Ordered conceptually from least severe to most severe.
+    """
+
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+    CRITICAL = "CRITICAL"
+
+
+# ============================================================
+# DIAGNOSTIC EVENT
+# ============================================================
+
+@dataclass
+class DiagnosticEvent:
+    """
+    Structured representation of one diagnostic event.
+
+    This is deliberately independent of Python's logging.LogRecord.
+
+    Why?
+
+    Because Vera's internal diagnostic vocabulary should not be
+    permanently tied to one logging implementation.
+
+    A future system could send these events to:
+        - a file
+        - a GUI
+        - a database
+        - a dashboard
+        - a remote diagnostic service
+
+    without changing the cognitive modules generating them.
+    """
+
+    timestamp: str
+    level: str
+    subsystem: str
+    event: str
+    message: str
+
+    context: Dict[str, Any] = field(default_factory=dict)
+
+    correlation_id: Optional[str] = None
+
+    exception_type: Optional[str] = None
+    exception_message: Optional[str] = None
+    traceback_text: Optional[str] = None
+
+    schema_version: int = LOGGING_SCHEMA_VERSION
+
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert event into a serializable dictionary.
+        """
+
+        return asdict(self)
+
+    def to_json(self) -> str:
+        """
+        Serialize the event into one JSON object.
+        """
+
+        return json.dumps(
+            self.to_dict(),
+            ensure_ascii=False,
+            default=str,
+        )
+
+
+# ============================================================
+# CORRELATION CONTEXT
+# ============================================================
+
+class CorrelationContext:
+    """
+    Lightweight context object used to connect related events.
+
+    Example:
+
+        user message
+            ↓
+        perception
+            ↓
+        cognition
+            ↓
+        response
+
+    All events may share the same correlation ID.
+
+    This allows later tracing without requiring every subsystem
+    to know the internal details of every other subsystem.
+    """
+
+    def __init__(self, correlation_id: Optional[str] = None):
+        self.correlation_id = (
+            correlation_id
+            if correlation_id
+            else str(uuid.uuid4())
+        )
+
+    def __str__(self) -> str:
+        return self.correlation_id
+
+
+# ============================================================
+# LOGGER
+# ============================================================
+
+class VeraLogger:
+    """
+    Central Vera logging interface.
+
+    This class wraps Python's standard logging infrastructure while
+    maintaining Vera-specific structured diagnostic events.
+
+    The wrapper prevents individual modules from needing to know
+    formatting, handlers, serialization, or file-management details.
+    """
+
+    def __init__(
+        self,
+        name: str = "vera",
+        level: str = "INFO",
+        console_enabled: bool = True,
+        file_enabled: bool = False,
+        log_file: Optional[Path] = None,
+        structured_logging: bool = True,
+    ):
+        self.name = name
+
+        self.structured_logging = structured_logging
+
+        self._logger = std_logging.getLogger(name)
+
+        self._configure(
+            level=level,
+            console_enabled=console_enabled,
+            file_enabled=file_enabled,
+            log_file=log_file,
+        )
+
+    # --------------------------------------------------------
+    # CONFIGURATION
+    # --------------------------------------------------------
+
+    def _configure(
+        self,
+        level: str,
+        console_enabled: bool,
+        file_enabled: bool,
+        log_file: Optional[Path],
+    ) -> None:
+        """
+        Configure standard logging handlers.
+
+        Existing handlers belonging to this Vera logger are removed
+        before configuration to prevent duplicate log lines when a
+        logger is initialized more than once.
+        """
+
+        normalized_level = str(level).upper()
+
+        numeric_level = getattr(
+            std_logging,
+            normalized_level,
+            std_logging.INFO,
+        )
+
+        self._logger.setLevel(numeric_level)
+
+        self._logger.propagate = False
+
+        for handler in list(self._logger.handlers):
+            self._logger.removeHandler(handler)
+            handler.close()
+
+        formatter = std_logging.Formatter(
+            fmt=(
+                "%(asctime)s | "
+                "%(levelname)-8s | "
+                "%(name)s | "
+                "%(message)s"
+            ),
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+
+        if console_enabled:
+            console = std_logging.StreamHandler()
+            console.setFormatter(formatter)
+            self._logger.addHandler(console)
+
+        if file_enabled:
+            if log_file is None:
+                raise ValueError(
+                    "file_enabled=True requires log_file."
+                )
+
+            log_path = Path(log_file)
+            log_path.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+
+            file_handler = std_logging.FileHandler(
+                log_path,
+                encoding="utf-8",
+            )
+
+            file_handler.setFormatter(formatter)
+
+            self._logger.addHandler(file_handler)
+
+    # --------------------------------------------------------
+    # EVENT CONSTRUCTION
+    # --------------------------------------------------------
+
+    @staticmethod
+    def _timestamp() -> str:
+        """
+        Return an unambiguous UTC timestamp.
+        """
+
+        return datetime.now(
+            timezone.utc
+        ).isoformat()
+
+    def _build_event(
+        self,
+        level: LogLevel,
+        subsystem: str,
+        event: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+        exception: Optional[BaseException] = None,
+    ) -> DiagnosticEvent:
+
+        exception_type = None
+        exception_message = None
+        traceback_text = None
+
+        if exception is not None:
+            exception_type = type(exception).__name__
+            exception_message = str(exception)
+            traceback_text = "".join(
+                traceback.format_exception(
+                    type(exception),
+                    exception,
+                    exception.__traceback__,
+                )
+            )
+
+        return DiagnosticEvent(
+            timestamp=self._timestamp(),
+            level=level.value,
+            subsystem=subsystem,
+            event=event,
+            message=message,
+            context=context or {},
+            correlation_id=correlation_id,
+            exception_type=exception_type,
+            exception_message=exception_message,
+            traceback_text=traceback_text,
+        )
+
+    # --------------------------------------------------------
+    # EMISSION
+    # --------------------------------------------------------
+
+    def _emit(
+        self,
+        diagnostic_event: DiagnosticEvent,
+    ) -> DiagnosticEvent:
+        """
+        Emit a structured diagnostic event.
+
+        Human-readable output goes through Python's logging system.
+
+        The structured event remains available to callers and future
+        diagnostic pipelines.
+        """
+
+        level_method = {
+            LogLevel.DEBUG: self._logger.debug,
+            LogLevel.INFO: self._logger.info,
+            LogLevel.WARNING: self._logger.warning,
+            LogLevel.ERROR: self._logger.error,
+            LogLevel.CRITICAL: self._logger.critical,
+        }[LogLevel(diagnostic_event.level)]
+
+        if self.structured_logging:
+            message = (
+                f"[{diagnostic_event.subsystem}] "
+                f"{diagnostic_event.event}: "
+                f"{diagnostic_event.message}"
+            )
+
+            if diagnostic_event.context:
+                message += (
+                    " | context="
+                    + json.dumps(
+                        diagnostic_event.context,
+                        default=str,
+                        ensure_ascii=False,
+                    )
+                )
+
+        else:
+            message = (
+                f"[{diagnostic_event.subsystem}] "
+                f"{diagnostic_event.message}"
+            )
+
+        level_method(message)
+
+        if diagnostic_event.traceback_text:
+            self._logger.debug(
+                diagnostic_event.traceback_text
+            )
+
+        return diagnostic_event
+
+    # --------------------------------------------------------
+    # PUBLIC API
+    # --------------------------------------------------------
+
+    def log(
+        self,
+        level: LogLevel,
+        subsystem: str,
+        event: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+    ) -> DiagnosticEvent:
+
+        diagnostic_event = self._build_event(
+            level=level,
+            subsystem=subsystem,
+            event=event,
+            message=message,
+            context=context,
+            correlation_id=correlation_id,
+        )
+
+        return self._emit(diagnostic_event)
+
+    def debug(
+        self,
+        subsystem: str,
+        event: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+    ) -> DiagnosticEvent:
+
+        return self.log(
+            LogLevel.DEBUG,
+            subsystem,
+            event,
+            message,
+            context,
+            correlation_id,
+        )
+
+    def info(
+        self,
+        subsystem: str,
+        event: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+    ) -> DiagnosticEvent:
+
+        return self.log(
+            LogLevel.INFO,
+            subsystem,
+            event,
+            message,
+            context,
+            correlation_id,
+        )
+
+    def warning(
+        self,
+        subsystem: str,
+        event: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+    ) -> DiagnosticEvent:
+
+        return self.log(
+            LogLevel.WARNING,
+            subsystem,
+            event,
+            message,
+            context,
+            correlation_id,
+        )
+
+    def error(
+        self,
+        subsystem: str,
+        event: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+    ) -> DiagnosticEvent:
+
+        return self.log(
+            LogLevel.ERROR,
+            subsystem,
+            event,
+            message,
+            context,
+            correlation_id,
+        )
+
+    def critical(
+        self,
+        subsystem: str,
+        event: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+    ) -> DiagnosticEvent:
+
+        return self.log(
+            LogLevel.CRITICAL,
+            subsystem,
+            event,
+            message,
+            context,
+            correlation_id,
+        )
+
+    def exception(
+        self,
+        subsystem: str,
+        event: str,
+        message: str,
+        exception: BaseException,
+        context: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
+    ) -> DiagnosticEvent:
+
+        diagnostic_event = self._build_event(
+            level=LogLevel.ERROR,
+            subsystem=subsystem,
+            event=event,
+            message=message,
+            context=context,
+            correlation_id=correlation_id,
+            exception=exception,
+        )
+
+        return self._emit(diagnostic_event)
+
+
+# ============================================================
+# CONFIGURATION FACTORY
+# ============================================================
+
+def create_logger_from_config(config) -> VeraLogger:
+    """
+    Create a VeraLogger from VeraConfig.
+
+    Importantly, config.py does not import this module.
+
+    The dependency direction therefore remains:
+
+        config → logger consumer
+
+    rather than:
+
+        config ↔ logger
+    """
+
+    log_path = (
+        config.paths.logs
+        / "vera.log"
+    )
+
+    return VeraLogger(
+        name=config.system.name.lower(),
+        level=config.logging.level,
+        console_enabled=config.logging.console_enabled,
+        file_enabled=config.logging.file_enabled,
+        log_file=log_path,
+        structured_logging=config.logging.structured_logging,
+    )
+
+
+# ============================================================
+# SELF TEST
+# ============================================================
+
+if __name__ == "__main__":
+
+    logger = VeraLogger(
+        name="vera-test",
+        level="DEBUG",
+        console_enabled=True,
+        file_enabled=False,
+    )
+
+    context = CorrelationContext()
+
+    logger.debug(
+        subsystem="core",
+        event="startup_debug",
+        message="Debug diagnostic emitted.",
+        correlation_id=str(context),
+    )
+
+    logger.info(
+        subsystem="core",
+        event="startup",
+        message="Vera diagnostic system initialized.",
+        context={
+            "mode": "development",
+        },
+        correlation_id=str(context),
+    )
+
+    logger.warning(
+        subsystem="memory",
+        event="capacity_warning",
+        message="Working memory approaching configured capacity.",
+        context={
+            "capacity": 7,
+            "active_items": 6,
+        },
+        correlation_id=str(context),
+    )
+
+    try:
+        raise RuntimeError(
+            "Demonstration exception"
+        )
+    except RuntimeError as exc:
+        logger.exception(
+            subsystem="self_test",
+            event="test_exception",
+            message="Exception capture test.",
+            exception=exc,
+            correlation_id=str(context),
+        )
+
+    print("\nStructured event test:")
+
+    event = logger.info(
+        subsystem="self_test",
+        event="structured_event",
+        message="Structured event generated.",
+        context={
+            "test": True,
+            "version": LOGGING_SCHEMA_VERSION,
+        },
+        correlation_id=str(context),
+    )
+
+    print(event.to_json())

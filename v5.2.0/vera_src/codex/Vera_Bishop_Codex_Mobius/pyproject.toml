@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vera-bishop-codex-mobius"
+version = "0.1.0"
+description = "Original local-first memory engine with spell registry, mana budgets, and a persistent Möbius review cycle"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Vera Bishop Project"}]
+dependencies = []
+
+[project.scripts]
+vera-codex = "veracodex.cli:main"
+
+[tool.setuptools]
+packages = ["veracodex"]

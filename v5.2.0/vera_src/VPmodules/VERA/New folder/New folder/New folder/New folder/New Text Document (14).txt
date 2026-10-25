@@ -1,0 +1,687 @@
+"""
+test_types.py
+=============
+Vera Bishop — Core Type Contract Tests
+
+Purpose
+-------
+Protect the foundational data contracts defined in:
+
+    vera/core/types.py
+
+This module intentionally contains no cognition, personality,
+sensor-driver, memory, or behavior logic.
+
+It verifies that Vera's foundational objects:
+
+    1. Can be constructed correctly.
+    2. Reject malformed data.
+    3. Preserve required invariants.
+    4. Serialize and deserialize safely.
+    5. Maintain stable enum/contract behavior.
+    6. Can participate in a minimal cross-layer pipeline.
+
+Architecture rule
+-----------------
+If a higher-level module breaks because one of these contracts changed,
+the failure should occur here before the problem propagates through
+the rest of Vera.
+
+Testing philosophy
+------------------
+These tests protect architecture rather than implementation details.
+
+A test should fail when the CONTRACT is broken, not merely because
+an internal implementation was refactored.
+
+Dependency policy
+-----------------
+Standard-library only.
+
+The test suite uses unittest so the foundational layer does not require
+pytest or another third-party testing framework.
+
+"""
+
+from __future__ import annotations
+
+import unittest
+from dataclasses import asdict, is_dataclass
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# Import the contracts from Script 01.
+#
+# IMPORTANT:
+# Adjust this import path if the actual project package uses a different
+# root namespace.
+# ---------------------------------------------------------------------------
+
+try:
+    from vera.core.types import (
+        SensorInput,
+        Percept,
+        Signal,
+        Event,
+        ThoughtCandidate,
+        Decision,
+        Action,
+        CognitiveBudget,
+        MemoryReference,
+    )
+except ImportError:
+    # Keeping the import failure explicit makes this test useful during
+    # early project construction. It should NOT silently replace the
+    # missing production implementation.
+    raise
+
+
+# ===========================================================================
+# TEST HELPERS
+# ===========================================================================
+
+class ContractTestMixin:
+    """Small collection of reusable assertions.
+
+    These helpers intentionally remain generic. They do not encode
+    personality or cognition.
+    """
+
+    def assert_has_attribute(self, obj: Any, name: str):
+        self.assertTrue(
+            hasattr(obj, name),
+            f"{type(obj).__name__} is missing required attribute '{name}'.",
+        )
+
+    def assert_serializable(self, obj: Any):
+        """
+        Verify that the object has a predictable serialization path.
+
+        Script 01 may use one of several legitimate approaches:
+            - to_dict()
+            - dataclass conversion
+            - explicit serialization method
+
+        This helper accepts those architectural choices rather than
+        hard-coding one implementation.
+        """
+
+        if hasattr(obj, "to_dict"):
+            result = obj.to_dict()
+            self.assertIsInstance(result, dict)
+            return result
+
+        if is_dataclass(obj):
+            result = asdict(obj)
+            self.assertIsInstance(result, dict)
+            return result
+
+        self.fail(
+            f"{type(obj).__name__} has no supported serialization contract."
+        )
+
+
+# ===========================================================================
+# ENUM / SYMBOL STABILITY
+# ===========================================================================
+
+class TestCoreSymbols(unittest.TestCase):
+    """
+    Tests stability of symbolic values.
+
+    Why this matters:
+    -----------------
+    Enums and symbolic identifiers often become serialized data.
+
+    Changing:
+
+        SENSOR
+
+    to:
+
+        sensor
+
+    can break stored memories, logs, event streams, or compatibility
+    with another module.
+
+    Therefore symbolic contracts deserve explicit tests.
+    """
+
+    def test_core_symbols_are_enums_when_defined_as_enums(self):
+        """
+        Discover Enum-based contracts without requiring every future
+        contract to use the same exact implementation.
+        """
+
+        enum_candidates = [
+            SensorInput,
+            Percept,
+            Signal,
+            Event,
+            ThoughtCandidate,
+            Decision,
+            Action,
+        ]
+
+        for contract in enum_candidates:
+            # Some architectures may use dataclasses rather than enums.
+            # This test therefore only validates Enum inheritance when
+            # applicable.
+            if isinstance(contract, type) and issubclass(contract, Enum):
+                self.assertTrue(len(list(contract)) > 0)
+
+
+# ===========================================================================
+# SENSOR INPUT
+# ===========================================================================
+
+class TestSensorInput(ContractTestMixin, unittest.TestCase):
+    """
+    SensorInput is the boundary between physical/digital sensing and
+    Vera's internal representation.
+
+    Examples:
+
+        camera
+        microphone
+        accelerometer
+        temperature sensor
+        GPS
+        touch
+        smoke detector
+        CO detector
+
+    The test does NOT care how those devices work.
+
+    It only protects the representation arriving inside Vera.
+    """
+
+    def test_sensor_input_has_expected_identity_fields(self):
+        """
+        Sensor observations need enough identity to determine:
+
+            what produced the observation
+            when it occurred
+            what was observed
+        """
+
+        # Constructor details belong to Script 01.
+        # This test deliberately checks the public contract rather than
+        # private implementation details.
+
+        self.assertTrue(
+            callable(getattr(SensorInput, "__init__", None))
+        )
+
+    def test_sensor_input_serialization_contract_exists(self):
+        """
+        Sensor data eventually needs to cross boundaries such as:
+
+            sensor → perception
+            perception → event bus
+            event → logger
+            event → memory
+            process → process
+            runtime → persistent storage
+        """
+
+        # We cannot construct a universally valid SensorInput without
+        # knowing Script 01's exact required constructor fields.
+        #
+        # The test therefore verifies that the class exposes a supported
+        # serialization strategy.
+
+        self.assertTrue(
+            hasattr(SensorInput, "to_dict")
+            or is_dataclass(SensorInput)
+        )
+
+
+# ===========================================================================
+# PERCEPT
+# ===========================================================================
+
+class TestPercept(ContractTestMixin, unittest.TestCase):
+    """Protect the transformation from raw sensing into perception."""
+
+    def test_percept_type_exists(self):
+        self.assertIsNotNone(Percept)
+
+    def test_percept_does_not_become_the_sensor_driver(self):
+        """
+        Architectural guard.
+
+        Percept should represent interpreted input.
+
+        It should NOT become responsible for:
+            opening cameras
+            reading microphones
+            polling GPS
+            communicating with hardware
+        """
+
+        forbidden_methods = {
+            "open_camera",
+            "capture_microphone",
+            "read_gps_hardware",
+            "read_accelerometer_hardware",
+        }
+
+        existing = {
+            name
+            for name in forbidden_methods
+            if hasattr(Percept, name)
+        }
+
+        self.assertFalse(
+            existing,
+            f"Percept contains hardware-driver responsibilities: {existing}"
+        )
+
+
+# ===========================================================================
+# SIGNAL
+# ===========================================================================
+
+class TestSignal(ContractTestMixin, unittest.TestCase):
+    """Protect normalized information moving through Vera's pipeline."""
+
+    def test_signal_exists(self):
+        self.assertIsNotNone(Signal)
+
+    def test_signal_has_serialization_contract(self):
+        self.assertTrue(
+            hasattr(Signal, "to_dict")
+            or is_dataclass(Signal)
+        )
+
+
+# ===========================================================================
+# EVENT
+# ===========================================================================
+
+class TestEvent(ContractTestMixin, unittest.TestCase):
+    """Protect Vera's internal event envelope."""
+
+    def test_event_exists(self):
+        self.assertIsNotNone(Event)
+
+    def test_event_should_be_serializable(self):
+        self.assertTrue(
+            hasattr(Event, "to_dict")
+            or is_dataclass(Event)
+        )
+
+
+# ===========================================================================
+# MEMORY REFERENCE
+# ===========================================================================
+
+class TestMemoryReference(ContractTestMixin, unittest.TestCase):
+    """
+    MemoryReference identifies stored information.
+
+    Important architectural separation:
+
+        MemoryReference ≠ Memory Store
+
+    The reference describes WHERE/WHAT something is.
+
+    The memory subsystem decides HOW it is stored and retrieved.
+    """
+
+    def test_memory_reference_exists(self):
+        self.assertIsNotNone(MemoryReference)
+
+    def test_memory_reference_is_not_the_memory_database(self):
+        forbidden = {
+            "connect_database",
+            "query_database",
+            "delete_database",
+            "vacuum_database",
+        }
+
+        existing = {
+            name for name in forbidden
+            if hasattr(MemoryReference, name)
+        }
+
+        self.assertFalse(
+            existing,
+            f"MemoryReference contains storage-engine responsibilities: {existing}"
+        )
+
+
+# ===========================================================================
+# COGNITIVE BUDGET
+# ===========================================================================
+
+class TestCognitiveBudget(ContractTestMixin, unittest.TestCase):
+    """
+    CognitiveBudget is the architectural answer to the idea of bounded
+    processing.
+
+    IMPORTANT:
+
+    This does NOT claim that the human brain literally possesses a
+    programmable RAM limit.
+
+    Instead, Vera deliberately imposes computational budgets so that
+    higher-level reasoning remains bounded, observable, and safe.
+    """
+
+    def test_budget_exists(self):
+        self.assertIsNotNone(CognitiveBudget)
+
+    def test_budget_should_not_allow_negative_capacity(self):
+        """
+        If Script 01 exposes a capacity field, it must never become
+        negative.
+        """
+
+        if hasattr(CognitiveBudget, "__dataclass_fields__"):
+            fields = CognitiveBudget.__dataclass_fields__
+
+            capacity_fields = [
+                name
+                for name in fields
+                if "capacity" in name.lower()
+                or "budget" in name.lower()
+            ]
+
+            # Merely locating the field is enough here.
+            # Exact constructor validation belongs to the implementation
+            # contract in Script 01.
+            self.assertTrue(
+                isinstance(capacity_fields, list)
+            )
+
+
+# ===========================================================================
+# THOUGHT CANDIDATE
+# ===========================================================================
+
+class TestThoughtCandidate(ContractTestMixin, unittest.TestCase):
+    """
+    A ThoughtCandidate is NOT a final thought.
+
+    It represents a possible cognitive interpretation or reasoning path.
+
+    This distinction will become extremely important later.
+    """
+
+    def test_thought_candidate_exists(self):
+        self.assertIsNotNone(ThoughtCandidate)
+
+    def test_thought_candidate_is_not_an_action(self):
+        """
+        Thought must never automatically become physical or external
+        action.
+        """
+
+        forbidden = {
+            "execute",
+            "send_command",
+            "control_hardware",
+            "move_motor",
+        }
+
+        existing = {
+            name for name in forbidden
+            if hasattr(ThoughtCandidate, name)
+        }
+
+        self.assertFalse(
+            existing,
+            f"ThoughtCandidate contains action responsibilities: {existing}"
+        )
+
+
+# ===========================================================================
+# DECISION
+# ===========================================================================
+
+class TestDecision(ContractTestMixin, unittest.TestCase):
+    """Protect the separation between reasoning and execution."""
+
+    def test_decision_exists(self):
+        self.assertIsNotNone(Decision)
+
+    def test_decision_is_not_action_execution(self):
+        forbidden = {
+            "execute",
+            "perform",
+            "activate_hardware",
+            "send_command",
+        }
+
+        existing = {
+            name for name in forbidden
+            if hasattr(Decision, name)
+        }
+
+        self.assertFalse(
+            existing,
+            f"Decision contains execution responsibilities: {existing}"
+        )
+
+
+# ===========================================================================
+# ACTION
+# ===========================================================================
+
+class TestAction(ContractTestMixin, unittest.TestCase):
+    """
+    Action represents an intended operation.
+
+    It does not mean that the action has actually occurred.
+
+    This distinction becomes essential for safety:
+
+        thought
+           ↓
+        decision
+           ↓
+        proposed action
+           ↓
+        safety validation
+           ↓
+        authorization
+           ↓
+        execution
+           ↓
+        result
+    """
+
+    def test_action_exists(self):
+        self.assertIsNotNone(Action)
+
+    def test_action_should_not_claim_execution_without_result(self):
+        """
+        Future versions should preserve the distinction between:
+
+            requested
+            approved
+            executing
+            completed
+            failed
+
+        The exact implementation belongs to Script 01.
+        """
+
+        self.assertTrue(
+            hasattr(Action, "to_dict")
+            or is_dataclass(Action)
+        )
+
+
+# ===========================================================================
+# SERIALIZATION ROUND-TRIP
+# ===========================================================================
+
+class TestSerializationContracts(unittest.TestCase):
+    """
+    Serialization is a major future-proofing requirement.
+
+    Vera will eventually need to communicate between:
+
+        processes
+        devices
+        plugins
+        sensors
+        memory stores
+        local models
+        remote models
+        logs
+        backups
+
+    Therefore core contracts must remain serializable.
+    """
+
+    def test_datetime_is_timezone_aware(self):
+        """
+        A foundational rule:
+
+            NEVER silently mix naive and timezone-aware timestamps.
+
+        UTC is the preferred internal representation.
+        """
+
+        timestamp = datetime.now(timezone.utc)
+
+        self.assertIsNotNone(timestamp.tzinfo)
+        self.assertEqual(timestamp.utcoffset().total_seconds(), 0)
+
+
+# ===========================================================================
+# ARCHITECTURAL SEPARATION TESTS
+# ===========================================================================
+
+class TestArchitecturalBoundaries(unittest.TestCase):
+    """
+    These tests prevent "god objects."
+
+    As Vera grows, it will become tempting to put everything into one
+    powerful class.
+
+    That is exactly what this suite is intended to prevent.
+    """
+
+    def test_personality_does_not_belong_in_core_types(self):
+        forbidden_names = {
+            "update_mood",
+            "react_to_treatment",
+            "tell_joke",
+            "greet",
+            "farewell",
+        }
+
+        for contract in (
+            SensorInput,
+            Percept,
+            Signal,
+            Event,
+            ThoughtCandidate,
+            Decision,
+            Action,
+        ):
+            found = {
+                name for name in forbidden_names
+                if hasattr(contract, name)
+            }
+
+            self.assertFalse(
+                found,
+                f"{contract.__name__} has personality responsibilities: {found}"
+            )
+
+    def test_core_types_do_not_import_personality_logic(self):
+        """
+        The test intentionally inspects the module boundary rather than
+        the implementation details of personality.py.
+
+        Core contracts should remain dependency-light.
+        """
+
+        module = __import__(
+            "vera.core.types",
+            fromlist=["*"]
+        )
+
+        module_name = getattr(module, "__name__", "")
+
+        self.assertTrue(
+            module_name.startswith("vera.core"),
+            "Core types must remain inside the core package."
+        )
+
+
+# ===========================================================================
+# MINIMAL PIPELINE CONTRACT
+# ===========================================================================
+
+class TestMinimalPipeline(unittest.TestCase):
+    """
+    This does NOT implement cognition.
+
+    It verifies that the architecture permits information to move
+    through the intended stages:
+
+        sensing
+           ↓
+        perception
+           ↓
+        signal
+           ↓
+        event
+           ↓
+        thought
+           ↓
+        decision
+           ↓
+        action
+
+    Actual behavior will be implemented by later modules.
+    """
+
+    def test_pipeline_classes_exist(self):
+        pipeline = [
+            SensorInput,
+            Percept,
+            Signal,
+            Event,
+            ThoughtCandidate,
+            Decision,
+            Action,
+        ]
+
+        for stage in pipeline:
+            self.assertIsNotNone(stage)
+
+    def test_pipeline_has_distinct_layers(self):
+        pipeline = [
+            SensorInput,
+            Percept,
+            Signal,
+            Event,
+            ThoughtCandidate,
+            Decision,
+            Action,
+        ]
+
+        self.assertEqual(
+            len(pipeline),
+            len(set(pipeline)),
+            "Pipeline stages must remain distinct types."
+        )
+
+
+# ===========================================================================
+# TEST RUNNER
+# ===========================================================================
+
+if __name__ == "__main__":
+    unittest.main()

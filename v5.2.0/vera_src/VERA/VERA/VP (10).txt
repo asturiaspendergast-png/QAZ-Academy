@@ -1,0 +1,583 @@
+"""
+Vera Bishop — core/learning/episodic.py
+=======================================
+
+Script: 092
+Version: 0.3.0
+Status: Cognitive learning foundation / audited implementation
+
+Purpose
+-------
+Create structured episodic learning records from events.
+
+An episodic record represents something Vera learned from an occurrence,
+interaction, or experience.
+
+This module does NOT:
+    * persist long-term memory
+    * perform semantic consolidation
+    * execute actions
+    * decide whether an event is objectively true
+    * replace the memory subsystem
+    * modify personality directly
+    * perform unrestricted self-modification
+
+Architectural position
+----------------------
+    event/experience
+          |
+          v
+    EpisodicLearner
+          |
+          v
+    LearningRecord
+          |
+          +----> memory/consolidation
+          +----> prediction/error systems
+          +----> metacognition
+          +----> future learning systems
+
+Design goals
+------------
+1. Preserve the original LearningRecord contract.
+2. Record provenance.
+3. Preserve event identity when available.
+4. Support bounded confidence.
+5. Avoid mutating the original event.
+6. Remain dependency-light.
+7. Remain deterministic where practical.
+8. Provide inspection and serialization helpers.
+9. Tolerate ordinary Python objects as events.
+10. Keep persistence outside this module.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, is_dataclass
+import math
+import time
+from typing import Any
+
+from .records import LearningRecord
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_EPISODIC_CONFIDENCE = 0.90
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+DEFAULT_SOURCE = "unknown"
+
+MAX_EVENT_ID_LENGTH = 256
+
+
+# ============================================================================
+# SECTION 2 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float = MIN_CONFIDENCE,
+    maximum: float = MAX_CONFIDENCE,
+) -> float:
+    """
+    Clamp a numeric value into a bounded range.
+
+    Invalid numeric values are converted to the minimum safe value.
+    """
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return minimum
+
+    if not math.isfinite(numeric):
+        return minimum
+
+    return max(minimum, min(maximum, numeric))
+
+
+def _normalize_source(source: Any) -> str:
+    """
+    Normalize a provenance source into a non-empty string.
+    """
+    if source is None:
+        return DEFAULT_SOURCE
+
+    value = str(source).strip()
+
+    return value or DEFAULT_SOURCE
+
+
+def _extract_event_id(event: Any) -> str | None:
+    """
+    Attempt to obtain an identifier from an event without requiring
+    a specific event implementation.
+
+    Supported conventional names:
+        event_id
+        id
+        trace_id
+
+    This is intentionally conservative. If no identifier exists,
+    None is returned.
+    """
+    if event is None:
+        return None
+
+    for attribute in ("event_id", "id", "trace_id"):
+        try:
+            value = getattr(event, attribute, None)
+        except Exception:
+            value = None
+
+        if value is None:
+            continue
+
+        value = str(value).strip()
+
+        if not value:
+            continue
+
+        return value[:MAX_EVENT_ID_LENGTH]
+
+    if isinstance(event, dict):
+        for key in ("event_id", "id", "trace_id"):
+            value = event.get(key)
+
+            if value is None:
+                continue
+
+            value = str(value).strip()
+
+            if value:
+                return value[:MAX_EVENT_ID_LENGTH]
+
+    return None
+
+
+def _event_snapshot(event: Any) -> Any:
+    """
+    Produce a lightweight representation suitable for a learning record.
+
+    The original object is not mutated.
+
+    Dataclasses are converted into dictionaries.
+
+    Dictionaries, lists, tuples, strings, numbers, booleans, and None
+    are retained in ordinary form when practical.
+
+    Unknown objects fall back to repr().
+    """
+    if event is None:
+        return None
+
+    if is_dataclass(event) and not isinstance(event, type):
+        try:
+            return asdict(event)
+        except Exception:
+            pass
+
+    if isinstance(
+        event,
+        (str, int, float, bool, type(None)),
+    ):
+        return event
+
+    if isinstance(event, dict):
+        return dict(event)
+
+    if isinstance(event, list):
+        return list(event)
+
+    if isinstance(event, tuple):
+        return list(event)
+
+    try:
+        return repr(event)
+    except Exception:
+        return "<unrepresentable-event>"
+
+
+def _timestamp_from_event(event: Any) -> float | None:
+    """
+    Extract a usable event timestamp when one is available.
+
+    No timestamp is invented here. If the event does not expose one,
+    None is returned.
+    """
+    if event is None:
+        return None
+
+    value = None
+
+    if isinstance(event, dict):
+        value = event.get("timestamp")
+
+    if value is None:
+        try:
+            value = getattr(event, "timestamp", None)
+        except Exception:
+            value = None
+
+    if value is None:
+        return None
+
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError):
+        return None
+
+    if not math.isfinite(timestamp):
+        return None
+
+    return timestamp
+
+
+# ============================================================================
+# SECTION 3 — EPISODIC LEARNER
+# ============================================================================
+
+class EpisodicLearner:
+    """
+    Converts experiences/events into episodic LearningRecord objects.
+
+    The learner is intentionally a record generator rather than a
+    persistent memory implementation.
+
+    Example
+    -------
+        learner = EpisodicLearner()
+
+        record = learner.learn(
+            event={"type": "conversation", "topic": "python"},
+            source="conversation",
+        )
+
+    The resulting record can then be passed to a memory or consolidation
+    subsystem.
+    """
+
+    kind = "episodic"
+
+    def __init__(
+        self,
+        default_confidence: float = DEFAULT_EPISODIC_CONFIDENCE,
+    ) -> None:
+        self.default_confidence = _clamp(default_confidence)
+
+    # ------------------------------------------------------------------------
+    # Primary learning operation
+    # ------------------------------------------------------------------------
+
+    def learn(
+        self,
+        event: Any,
+        source: str = DEFAULT_SOURCE,
+        *,
+        confidence: float | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> LearningRecord:
+        """
+        Convert an event into an episodic LearningRecord.
+
+        Parameters
+        ----------
+        event:
+            The experience/event being learned.
+
+        source:
+            Provenance label describing where the event originated.
+
+        confidence:
+            Optional confidence override.
+
+        metadata:
+            Optional additional learning metadata.
+
+        Returns
+        -------
+        LearningRecord
+            Structured episodic learning record.
+
+        Important
+        ---------
+        This operation does not establish that the event is true.
+        Confidence represents confidence in the learning record, not
+        objective truth.
+        """
+        record_confidence = (
+            self.default_confidence
+            if confidence is None
+            else _clamp(confidence)
+        )
+
+        normalized_source = _normalize_source(source)
+
+        content: dict[str, Any] = {
+            "event": _event_snapshot(event),
+        }
+
+        event_id = _extract_event_id(event)
+
+        if event_id is not None:
+            content["event_id"] = event_id
+
+        event_timestamp = _timestamp_from_event(event)
+
+        if event_timestamp is not None:
+            content["event_timestamp"] = event_timestamp
+
+        if metadata:
+            content["metadata"] = dict(metadata)
+
+        return LearningRecord(
+            self.kind,
+            content,
+            normalized_source,
+            record_confidence,
+        )
+
+    # ------------------------------------------------------------------------
+    # Convenience API
+    # ------------------------------------------------------------------------
+
+    def learn_many(
+        self,
+        events: list[Any] | tuple[Any, ...],
+        source: str = DEFAULT_SOURCE,
+        *,
+        confidence: float | None = None,
+    ) -> list[LearningRecord]:
+        """
+        Convert multiple events into episodic records.
+
+        The input collection is not modified.
+        """
+        return [
+            self.learn(
+                event,
+                source,
+                confidence=confidence,
+            )
+            for event in events
+        ]
+
+    def from_event(
+        self,
+        event: Any,
+        *,
+        source: str = DEFAULT_SOURCE,
+        confidence: float | None = None,
+    ) -> LearningRecord:
+        """
+        Explicit alias for learn() when the caller wants to emphasize
+        that an event is being converted into a record.
+        """
+        return self.learn(
+            event,
+            source,
+            confidence=confidence,
+        )
+
+    # ------------------------------------------------------------------------
+    # Inspection
+    # ------------------------------------------------------------------------
+
+    @staticmethod
+    def inspect(
+        record: LearningRecord,
+    ) -> dict[str, Any]:
+        """
+        Return an inspectable representation of an episodic record.
+
+        This method does not modify the record.
+        """
+        if not isinstance(record, LearningRecord):
+            raise TypeError(
+                "record must be a LearningRecord"
+            )
+
+        return {
+            "kind": record.kind,
+            "content": dict(record.content),
+            "source": record.source,
+            "confidence": _clamp(record.confidence),
+            "reinforcement": float(record.reinforcement),
+            "created_at": float(record.created_at),
+        }
+
+    # ------------------------------------------------------------------------
+    # Validation
+    # ------------------------------------------------------------------------
+
+    @staticmethod
+    def validate(record: LearningRecord) -> bool:
+        """
+        Validate the minimum contract expected of an episodic record.
+        """
+        if not isinstance(record, LearningRecord):
+            return False
+
+        if record.kind != EpisodicLearner.kind:
+            return False
+
+        if not isinstance(record.content, dict):
+            return False
+
+        if not isinstance(record.source, str):
+            return False
+
+        try:
+            confidence = float(record.confidence)
+        except (TypeError, ValueError):
+            return False
+
+        if not math.isfinite(confidence):
+            return False
+
+        return MIN_CONFIDENCE <= confidence <= MAX_CONFIDENCE
+
+    # ------------------------------------------------------------------------
+    # Serialization helper
+    # ------------------------------------------------------------------------
+
+    @staticmethod
+    def to_dict(record: LearningRecord) -> dict[str, Any]:
+        """
+        Convert an episodic LearningRecord into plain serializable data.
+
+        Persistence remains the responsibility of the persistence/memory
+        subsystem.
+        """
+        if not EpisodicLearner.validate(record):
+            raise ValueError(
+                "Invalid episodic LearningRecord"
+            )
+
+        return {
+            "kind": record.kind,
+            "content": dict(record.content),
+            "source": record.source,
+            "confidence": _clamp(record.confidence),
+            "reinforcement": float(record.reinforcement),
+            "created_at": float(record.created_at),
+        }
+
+
+# ============================================================================
+# SECTION 4 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-light smoke tests for script 092.
+    """
+    results: dict[str, bool] = {}
+
+    learner = EpisodicLearner()
+
+    event = {
+        "event_id": "evt-001",
+        "type": "conversation",
+        "topic": "python",
+        "timestamp": 100.0,
+    }
+
+    record = learner.learn(
+        event,
+        source="conversation",
+    )
+
+    results["creates_record"] = isinstance(
+        record,
+        LearningRecord,
+    )
+
+    results["record_kind"] = (
+        record.kind == "episodic"
+    )
+
+    results["event_preserved"] = (
+        record.content["event"]["topic"] == "python"
+    )
+
+    results["event_id_preserved"] = (
+        record.content["event_id"] == "evt-001"
+    )
+
+    results["timestamp_preserved"] = (
+        record.content["event_timestamp"] == 100.0
+    )
+
+    results["source_preserved"] = (
+        record.source == "conversation"
+    )
+
+    results["confidence_bounded"] = (
+        0.0 <= record.confidence <= 1.0
+    )
+
+    results["validation"] = (
+        learner.validate(record)
+    )
+
+    serialized = learner.to_dict(record)
+
+    results["serialization"] = (
+        serialized["kind"] == "episodic"
+        and serialized["source"] == "conversation"
+    )
+
+    events = learner.learn_many(
+        ["a", "b", "c"],
+        source="test",
+    )
+
+    results["batch_learning"] = (
+        len(events) == 3
+        and all(
+            item.kind == "episodic"
+            for item in events
+        )
+    )
+
+    original = {
+        "value": "unchanged",
+    }
+
+    learner.learn(
+        original,
+        source="test",
+    )
+
+    results["input_not_mutated"] = (
+        original == {"value": "unchanged"}
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 5 — SCRIPT ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "EpisodicLearner self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print("EpisodicLearner self-test passed.")

@@ -1,0 +1,1217 @@
+"""
+Vera Bishop — core/memory/store.py
+==================================
+
+Version: 0.1.0
+Status: Memory foundation / bounded active memory store
+
+Hierarchy position:
+    080  core/memory/__init__.py
+    081  core/memory/autobiographical.py
+    082  core/memory/checkpoints.py
+    083  core/memory/contradictions.py
+    084  core/memory/entity_identity.py
+    085  core/memory/forgetting.py
+    086  core/memory/legacy_adapter.py
+    087  core/memory/provenance.py
+    088  core/memory/retrieval.py
+    089  core/memory/schemas.py
+    090  core/memory/store.py          <-- this module
+
+Purpose
+-------
+Provide the bounded active-memory container used by Vera's memory
+subsystem.
+
+This module owns active MemoryRecord storage and basic lifecycle
+operations.
+
+It does NOT attempt to implement:
+
+    semantic search
+    vector embeddings
+    long-term archival
+    autonomous forgetting policy
+    contradiction resolution
+    autobiographical interpretation
+    personality
+    reasoning
+    planning
+    consciousness
+    hardware control
+
+Those responsibilities belong to other modules.
+
+Architectural rule
+------------------
+schemas.py defines the memory contract.
+
+store.py owns bounded active storage.
+
+retrieval.py decides which memories are relevant.
+
+forgetting.py decides which memories are candidates for removal.
+
+provenance.py tracks information origin.
+
+contradictions.py handles conflicts.
+
+autobiographical.py organizes personal/event continuity.
+
+Design goals
+------------
+1. Deterministic behavior.
+2. Bounded memory.
+3. Explicit lifecycle.
+4. Dependency-light implementation.
+5. Stable serialization.
+6. Safe replacement/update behavior.
+7. No hidden persistence.
+8. No destructive deletion by default.
+9. Clear separation from retrieval.
+10. Future compatibility with SQLite/vector stores.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import time
+from typing import Any, Iterable, Mapping
+
+from .schemas import (
+    MemoryRecord,
+    MemoryStatus,
+    MemoryType,
+    MemorySource,
+    create_memory,
+)
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_MAX_MEMORIES = 4096
+
+
+# ============================================================================
+# SECTION 2 — STORE RESULT
+# ============================================================================
+
+@dataclass(frozen=True)
+class StoreResult:
+    """
+    Describes the result of a store operation.
+
+    This avoids requiring callers to infer whether an operation created,
+    replaced, rejected, or ignored a record.
+    """
+
+    success: bool
+
+    memory_id: str
+
+    action: str
+
+    evicted_memory_id: str | None = None
+
+    reason: str | None = None
+
+
+# ============================================================================
+# SECTION 3 — MEMORY STORE
+# ============================================================================
+
+class MemoryStore:
+    """
+    Bounded in-memory repository for MemoryRecord objects.
+
+    Storage is intentionally simple.
+
+    The store is an active working repository, not Vera's entire
+    long-term memory architecture.
+    """
+
+    def __init__(
+        self,
+        max_memories: int = DEFAULT_MAX_MEMORIES,
+    ) -> None:
+        if max_memories < 1:
+            raise ValueError(
+                "max_memories must be >= 1"
+            )
+
+        self.max_memories = int(
+            max_memories
+        )
+
+        self._memories: dict[
+            str,
+            MemoryRecord,
+        ] = {}
+
+    # ------------------------------------------------------------------------
+    # Basic storage
+    # ------------------------------------------------------------------------
+
+    def add(
+        self,
+        memory: MemoryRecord,
+        *,
+        replace: bool = False,
+    ) -> StoreResult:
+        """
+        Add a memory to the active store.
+
+        Existing records are preserved unless replace=True.
+
+        When capacity is reached, the lowest-priority active record
+        may be evicted.
+        """
+        memory_id = memory.memory_id
+
+        if memory_id in self._memories:
+            if not replace:
+                return StoreResult(
+                    success=False,
+                    memory_id=memory_id,
+                    action="ignored",
+                    reason="memory_id already exists",
+                )
+
+            self._memories[
+                memory_id
+            ] = memory
+
+            return StoreResult(
+                success=True,
+                memory_id=memory_id,
+                action="replaced",
+            )
+
+        evicted_id = self._ensure_capacity()
+
+        self._memories[
+            memory_id
+        ] = memory
+
+        return StoreResult(
+            success=True,
+            memory_id=memory_id,
+            action="added",
+            evicted_memory_id=evicted_id,
+        )
+
+    def add_many(
+        self,
+        memories: Iterable[MemoryRecord],
+        *,
+        replace: bool = False,
+    ) -> list[StoreResult]:
+        """
+        Add multiple memories in deterministic iteration order.
+        """
+        return [
+            self.add(
+                memory,
+                replace=replace,
+            )
+            for memory in memories
+        ]
+
+    def create(
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        memory_type: MemoryType = MemoryType.UNKNOWN,
+        source: MemorySource = MemorySource.UNKNOWN,
+        confidence: float = 0.5,
+        importance: float = 0.5,
+        tags: list[str] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        replace: bool = False,
+    ) -> tuple[MemoryRecord, StoreResult]:
+        """
+        Convenience factory for creating and storing a memory.
+        """
+        memory = create_memory(
+            memory_id=memory_id,
+            content=content,
+            memory_type=memory_type,
+            source=source,
+            confidence=confidence,
+            importance=importance,
+            tags=tags,
+            metadata=metadata,
+        )
+
+        result = self.add(
+            memory,
+            replace=replace,
+        )
+
+        return memory, result
+
+    # ------------------------------------------------------------------------
+    # Capacity management
+    # ------------------------------------------------------------------------
+
+    def _ensure_capacity(
+        self,
+    ) -> str | None:
+        """
+        Evict one low-priority active memory if capacity is exhausted.
+
+        Forgotten, archived, and superseded memories are preferred for
+        eviction because they are already inactive.
+
+        The store returns the evicted ID so the caller can archive or
+        persist it elsewhere if required.
+        """
+        if len(self._memories) < self.max_memories:
+            return None
+
+        candidate = self._select_eviction_candidate()
+
+        if candidate is None:
+            return None
+
+        del self._memories[
+            candidate.memory_id
+        ]
+
+        return candidate.memory_id
+
+    def _select_eviction_candidate(
+        self,
+    ) -> MemoryRecord | None:
+        """
+        Select the safest bounded-memory eviction candidate.
+
+        Ordering:
+
+            1. forgotten
+            2. superseded
+            3. archived
+            4. lowest retrieval priority
+            5. oldest update time
+            6. lowest access count
+        """
+        if not self._memories:
+            return None
+
+        inactive = [
+            memory
+            for memory in self._memories.values()
+            if memory.status
+            in (
+                MemoryStatus.FORGOTTEN,
+                MemoryStatus.SUPERSEDED,
+                MemoryStatus.ARCHIVED,
+            )
+        ]
+
+        if inactive:
+            return min(
+                inactive,
+                key=lambda memory: (
+                    memory.retrieval_priority,
+                    memory.updated_at,
+                    memory.access_count,
+                ),
+            )
+
+        return min(
+            self._memories.values(),
+            key=lambda memory: (
+                memory.retrieval_priority,
+                memory.importance,
+                memory.confidence,
+                memory.updated_at,
+                memory.access_count,
+            ),
+        )
+
+    # ------------------------------------------------------------------------
+    # Retrieval-independent lookup
+    # ------------------------------------------------------------------------
+
+    def get(
+        self,
+        memory_id: str,
+    ) -> MemoryRecord | None:
+        """
+        Retrieve a record by exact identifier.
+
+        This is not semantic retrieval.
+        """
+        return self._memories.get(
+            str(memory_id)
+        )
+
+    def require(
+        self,
+        memory_id: str,
+    ) -> MemoryRecord:
+        """
+        Retrieve a memory or raise KeyError.
+        """
+        memory = self.get(
+            memory_id
+        )
+
+        if memory is None:
+            raise KeyError(
+                f"Memory not found: {memory_id}"
+            )
+
+        return memory
+
+    def exists(
+        self,
+        memory_id: str,
+    ) -> bool:
+        """Return whether an exact memory ID exists."""
+        return (
+            str(memory_id)
+            in self._memories
+        )
+
+    # ------------------------------------------------------------------------
+    # Enumeration
+    # ------------------------------------------------------------------------
+
+    def all(
+        self,
+        *,
+        include_inactive: bool = True,
+    ) -> list[MemoryRecord]:
+        """
+        Return stored memories.
+
+        Results are ordered by creation time.
+        """
+        memories = list(
+            self._memories.values()
+        )
+
+        if not include_inactive:
+            memories = [
+                memory
+                for memory in memories
+                if memory.is_active
+            ]
+
+        return sorted(
+            memories,
+            key=lambda memory: (
+                memory.created_at,
+                memory.memory_id,
+            ),
+        )
+
+    def active(self) -> list[MemoryRecord]:
+        """
+        Return only active memories.
+        """
+        return self.all(
+            include_inactive=False
+        )
+
+    def by_type(
+        self,
+        memory_type: MemoryType,
+        *,
+        include_inactive: bool = False,
+    ) -> list[MemoryRecord]:
+        """
+        Return memories matching a memory type.
+        """
+        return [
+            memory
+            for memory in self.all(
+                include_inactive=include_inactive
+            )
+            if memory.memory_type
+            == memory_type
+        ]
+
+    def by_source(
+        self,
+        source: MemorySource,
+        *,
+        include_inactive: bool = False,
+    ) -> list[MemoryRecord]:
+        """
+        Return memories matching an information source.
+        """
+        return [
+            memory
+            for memory in self.all(
+                include_inactive=include_inactive
+            )
+            if memory.source
+            == source
+        ]
+
+    def by_status(
+        self,
+        status: MemoryStatus,
+    ) -> list[MemoryRecord]:
+        """
+        Return memories with an exact lifecycle status.
+        """
+        return [
+            memory
+            for memory in self._memories.values()
+            if memory.status == status
+        ]
+
+    def tagged(
+        self,
+        tag: str,
+        *,
+        include_inactive: bool = False,
+    ) -> list[MemoryRecord]:
+        """
+        Return memories containing a normalized tag.
+        """
+        normalized = str(
+            tag
+        ).strip().lower()
+
+        return [
+            memory
+            for memory in self.all(
+                include_inactive=include_inactive
+            )
+            if normalized in memory.tags
+        ]
+
+    # ------------------------------------------------------------------------
+    # Access tracking
+    # ------------------------------------------------------------------------
+
+    def access(
+        self,
+        memory_id: str,
+        *,
+        timestamp: float | None = None,
+    ) -> MemoryRecord | None:
+        """
+        Retrieve and mark a memory as accessed.
+
+        This is useful to higher-level retrieval systems that want
+        access statistics without making this module responsible for
+        relevance ranking.
+        """
+        memory = self.get(
+            memory_id
+        )
+
+        if memory is None:
+            return None
+
+        memory.mark_accessed(
+            timestamp=timestamp
+        )
+
+        return memory
+
+    # ------------------------------------------------------------------------
+    # Updates
+    # ------------------------------------------------------------------------
+
+    def update(
+        self,
+        memory: MemoryRecord,
+    ) -> StoreResult:
+        """
+        Replace an existing record.
+
+        The identifier must already exist.
+        """
+        if not self.exists(
+            memory.memory_id
+        ):
+            return StoreResult(
+                success=False,
+                memory_id=memory.memory_id,
+                action="missing",
+                reason="memory_id does not exist",
+            )
+
+        self._memories[
+            memory.memory_id
+        ] = memory
+
+        return StoreResult(
+            success=True,
+            memory_id=memory.memory_id,
+            action="updated",
+        )
+
+    # ------------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------------
+
+    def archive(
+        self,
+        memory_id: str,
+    ) -> bool:
+        """
+        Archive a stored memory.
+        """
+        memory = self.get(
+            memory_id
+        )
+
+        if memory is None:
+            return False
+
+        memory.archive()
+        return True
+
+    def supersede(
+        self,
+        memory_id: str,
+        replacement_id: str | None = None,
+    ) -> bool:
+        """
+        Mark a memory as superseded.
+        """
+        memory = self.get(
+            memory_id
+        )
+
+        if memory is None:
+            return False
+
+        memory.supersede(
+            replacement_id
+        )
+
+        return True
+
+    def dispute(
+        self,
+        memory_id: str,
+    ) -> bool:
+        """
+        Mark a memory as disputed.
+        """
+        memory = self.get(
+            memory_id
+        )
+
+        if memory is None:
+            return False
+
+        memory.dispute()
+        return True
+
+    def forget(
+        self,
+        memory_id: str,
+    ) -> bool:
+        """
+        Mark a memory as forgotten.
+
+        The record remains available until an explicit removal operation
+        or capacity eviction occurs.
+        """
+        memory = self.get(
+            memory_id
+        )
+
+        if memory is None:
+            return False
+
+        memory.forget()
+        return True
+
+    def activate(
+        self,
+        memory_id: str,
+    ) -> bool:
+        """
+        Reactivate a stored memory.
+        """
+        memory = self.get(
+            memory_id
+        )
+
+        if memory is None:
+            return False
+
+        memory.activate()
+        return True
+
+    # ------------------------------------------------------------------------
+    # Removal
+    # ------------------------------------------------------------------------
+
+    def remove(
+        self,
+        memory_id: str,
+    ) -> MemoryRecord | None:
+        """
+        Explicitly remove one memory from active storage.
+
+        This is a physical removal from this store only.
+
+        It does not mean the memory has been erased from every
+        persistence or archival system.
+        """
+        return self._memories.pop(
+            str(memory_id),
+            None,
+        )
+
+    def clear(
+        self,
+    ) -> None:
+        """
+        Remove all records from the active store.
+
+        This operation is intentionally explicit.
+        """
+        self._memories.clear()
+
+    # ------------------------------------------------------------------------
+    # Statistics
+    # ------------------------------------------------------------------------
+
+    def count(
+        self,
+        *,
+        include_inactive: bool = True,
+    ) -> int:
+        """Return number of stored memories."""
+        if include_inactive:
+            return len(
+                self._memories
+            )
+
+        return sum(
+            1
+            for memory
+            in self._memories.values()
+            if memory.is_active
+        )
+
+    def statistics(
+        self,
+    ) -> dict[str, Any]:
+        """
+        Return inspectable store statistics.
+        """
+        by_status: dict[str, int] = {
+            status.value: 0
+            for status in MemoryStatus
+        }
+
+        by_type: dict[str, int] = {
+            memory_type.value: 0
+            for memory_type in MemoryType
+        }
+
+        by_source: dict[str, int] = {
+            source.value: 0
+            for source in MemorySource
+        }
+
+        for memory in self._memories.values():
+            by_status[
+                memory.status.value
+            ] += 1
+
+            by_type[
+                memory.memory_type.value
+            ] += 1
+
+            by_source[
+                memory.source.value
+            ] += 1
+
+        return {
+            "count": len(
+                self._memories
+            ),
+            "max_memories": self.max_memories,
+            "capacity_remaining": max(
+                0,
+                self.max_memories
+                - len(self._memories),
+            ),
+            "by_status": by_status,
+            "by_type": by_type,
+            "by_source": by_source,
+        }
+
+    # ------------------------------------------------------------------------
+    # Persistence boundary
+    # ------------------------------------------------------------------------
+
+    def to_dict(
+        self,
+    ) -> dict[str, Any]:
+        """
+        Serialize the complete active store.
+
+        No filesystem or database behavior occurs here.
+        """
+        return {
+            "max_memories": self.max_memories,
+            "memories": [
+                memory.to_dict()
+                for memory in self._memories.values()
+            ],
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+    ) -> "MemoryStore":
+        """
+        Reconstruct a MemoryStore from serialized data.
+        """
+        store = cls(
+            max_memories=int(
+                data.get(
+                    "max_memories",
+                    DEFAULT_MAX_MEMORIES,
+                )
+            )
+        )
+
+        raw_memories = data.get(
+            "memories",
+            [],
+        )
+
+        if not isinstance(
+            raw_memories,
+            Iterable,
+        ):
+            return store
+
+        for raw_memory in raw_memories:
+            if not isinstance(
+                raw_memory,
+                Mapping,
+            ):
+                continue
+
+            try:
+                memory = MemoryRecord.from_dict(
+                    raw_memory
+                )
+            except (
+                TypeError,
+                ValueError,
+                KeyError,
+            ):
+                continue
+
+            # Loading serialized state should preserve the bounded
+            # store contract.
+            if len(store) >= store.max_memories:
+                break
+
+            store._memories[
+                memory.memory_id
+            ] = memory
+
+        return store
+
+    # ------------------------------------------------------------------------
+    # Protocol helpers
+    # ------------------------------------------------------------------------
+
+    def __contains__(
+        self,
+        memory_id: object,
+    ) -> bool:
+        return str(
+            memory_id
+        ) in self._memories
+
+    def __len__(
+        self,
+    ) -> int:
+        return len(
+            self._memories
+        )
+
+    def __iter__(
+        self,
+    ):
+        return iter(
+            self._memories.values()
+        )
+
+
+# ============================================================================
+# SECTION 4 — MEMORY STORE VIEW
+# ============================================================================
+
+class MemoryStoreView:
+    """
+    Read-oriented facade over MemoryStore.
+
+    This allows retrieval and diagnostic components to receive a
+    restricted interface instead of direct ownership of the store.
+    """
+
+    def __init__(
+        self,
+        store: MemoryStore,
+    ) -> None:
+        self._store = store
+
+    def get(
+        self,
+        memory_id: str,
+    ) -> MemoryRecord | None:
+        return self._store.get(
+            memory_id
+        )
+
+    def all(
+        self,
+        *,
+        include_inactive: bool = True,
+    ) -> list[MemoryRecord]:
+        return self._store.all(
+            include_inactive=include_inactive
+        )
+
+    def active(
+        self,
+    ) -> list[MemoryRecord]:
+        return self._store.active()
+
+    def by_type(
+        self,
+        memory_type: MemoryType,
+    ) -> list[MemoryRecord]:
+        return self._store.by_type(
+            memory_type
+        )
+
+    def by_source(
+        self,
+        source: MemorySource,
+    ) -> list[MemoryRecord]:
+        return self._store.by_source(
+            source
+        )
+
+    def tagged(
+        self,
+        tag: str,
+    ) -> list[MemoryRecord]:
+        return self._store.tagged(
+            tag
+        )
+
+    def count(
+        self,
+    ) -> int:
+        return self._store.count()
+
+    def statistics(
+        self,
+    ) -> dict[str, Any]:
+        return self._store.statistics()
+
+    def __len__(
+        self,
+    ) -> int:
+        return len(
+            self._store
+        )
+
+
+# ============================================================================
+# SECTION 5 — SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-free smoke tests.
+    """
+    results: dict[str, bool] = {}
+
+    store = MemoryStore(
+        max_memories=3
+    )
+
+    # ------------------------------------------------------------------------
+    # Creation
+    # ------------------------------------------------------------------------
+
+    memory, result = store.create(
+        "memory-001",
+        "Python is a programming language.",
+        memory_type=MemoryType.SEMANTIC,
+        source=MemorySource.USER,
+        confidence=0.9,
+        importance=0.8,
+        tags=[
+            "Programming",
+            "Python",
+        ],
+    )
+
+    results["create"] = (
+        result.success
+        and result.action == "added"
+        and memory.memory_id
+        == "memory-001"
+    )
+
+    # ------------------------------------------------------------------------
+    # Exact retrieval
+    # ------------------------------------------------------------------------
+
+    results["get"] = (
+        store.get(
+            "memory-001"
+        )
+        is memory
+    )
+
+    results["exists"] = (
+        store.exists(
+            "memory-001"
+        )
+    )
+
+    # ------------------------------------------------------------------------
+    # Duplicate protection
+    # ------------------------------------------------------------------------
+
+    duplicate = store.create(
+        "memory-001",
+        "Duplicate.",
+    )[1]
+
+    results["duplicate_protection"] = (
+        not duplicate.success
+        and duplicate.action == "ignored"
+    )
+
+    # ------------------------------------------------------------------------
+    # Replacement
+    # ------------------------------------------------------------------------
+
+    replacement, replacement_result = (
+        store.create(
+            "memory-001",
+            "Updated Python knowledge.",
+            confidence=0.95,
+            replace=True,
+        )
+    )
+
+    results["replacement"] = (
+        replacement_result.success
+        and replacement_result.action
+        == "replaced"
+        and store.get(
+            "memory-001"
+        )
+        is replacement
+    )
+
+    # ------------------------------------------------------------------------
+    # Classification
+    # ------------------------------------------------------------------------
+
+    store.create(
+        "memory-002",
+        "An observed event.",
+        memory_type=MemoryType.EVENT,
+        source=MemorySource.PERCEPTION,
+    )
+
+    store.create(
+        "memory-003",
+        "A procedure.",
+        memory_type=MemoryType.PROCEDURAL,
+        source=MemorySource.REASONING,
+    )
+
+    results["classification"] = (
+        len(
+            store.by_type(
+                MemoryType.EVENT
+            )
+        )
+        == 1
+        and len(
+            store.by_source(
+                MemorySource.REASONING
+            )
+        )
+        == 1
+    )
+
+    # ------------------------------------------------------------------------
+    # Capacity
+    # ------------------------------------------------------------------------
+
+    store.create(
+        "memory-004",
+        "A low-priority additional memory.",
+        confidence=0.1,
+        importance=0.1,
+    )
+
+    results["bounded_capacity"] = (
+        len(store)
+        <= store.max_memories
+    )
+
+    # ------------------------------------------------------------------------
+    # Access tracking
+    # ------------------------------------------------------------------------
+
+    accessed = store.access(
+        "memory-001",
+        timestamp=100.0,
+    )
+
+    results["access_tracking"] = (
+        accessed is not None
+        and accessed.access_count >= 1
+        and accessed.accessed_at == 100.0
+    )
+
+    # ------------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------------
+
+    lifecycle_memory = store.get(
+        "memory-001"
+    )
+
+    if lifecycle_memory is not None:
+        lifecycle_memory.activate()
+
+    archived = store.archive(
+        "memory-001"
+    )
+
+    results["archive"] = (
+        archived
+        and store.get(
+            "memory-001"
+        ).status
+        == MemoryStatus.ARCHIVED
+    )
+
+    reactivated = store.activate(
+        "memory-001"
+    )
+
+    results["activate"] = (
+        reactivated
+        and store.get(
+            "memory-001"
+        ).status
+        == MemoryStatus.ACTIVE
+    )
+
+    # ------------------------------------------------------------------------
+    # Statistics
+    # ------------------------------------------------------------------------
+
+    statistics = store.statistics()
+
+    results["statistics"] = (
+        "count" in statistics
+        and "by_status" in statistics
+        and "by_type" in statistics
+        and "by_source" in statistics
+    )
+
+    # ------------------------------------------------------------------------
+    # Read-only view
+    # ------------------------------------------------------------------------
+
+    view = MemoryStoreView(
+        store
+    )
+
+    results["view"] = (
+        view.count() == len(store)
+        and view.get(
+            "memory-001"
+        ) is not None
+    )
+
+    # ------------------------------------------------------------------------
+    # Serialization
+    # ------------------------------------------------------------------------
+
+    serialized = store.to_dict()
+
+    restored = MemoryStore.from_dict(
+        serialized
+    )
+
+    results["round_trip"] = (
+        len(restored)
+        == len(store)
+        and restored.get(
+            "memory-001"
+        )
+        is not None
+    )
+
+    # ------------------------------------------------------------------------
+    # Explicit removal
+    # ------------------------------------------------------------------------
+
+    removed = store.remove(
+        "memory-003"
+    )
+
+    results["remove"] = (
+        removed is not None
+        and not store.exists(
+            "memory-003"
+        )
+    )
+
+    return results
+
+
+# ============================================================================
+# SECTION 6 — MODULE ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed
+        in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "MemoryStore self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print(
+        "MemoryStore self-test passed."
+    )

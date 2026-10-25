@@ -1,0 +1,596 @@
+"""
+config.py
+---------
+
+Vera Configuration & Schema Layer.
+
+Purpose
+-------
+Provides one authoritative, structured location for configuration.
+
+This module defines configuration.
+It does NOT manage runtime state, cognition, memory contents,
+personality behavior, sensor processing, or hardware control.
+
+Architectural principle
+-----------------------
+Configuration describes HOW the system is configured.
+
+Runtime state describes WHAT the system is currently experiencing.
+
+Keeping those two concepts separate prevents configuration from
+becoming an accidental global-state container.
+
+Design goals
+------------
+- Dependency-free
+- Explicit
+- Serializable
+- Validatable
+- Extensible
+- Human-readable
+- Safe defaults
+- No hidden global mutable state
+- Suitable for future configuration-file loading
+- Suitable for future GUI/editor integration
+
+This module intentionally contains no AI/ML dependencies.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+from typing import Any, Dict, Optional
+import copy
+
+
+# ============================================================
+# VERSION
+# ============================================================
+
+CONFIG_SCHEMA_VERSION = 1
+
+
+# ============================================================
+# SYSTEM CONFIGURATION
+# ============================================================
+
+@dataclass
+class SystemConfig:
+    """
+    Identity and general runtime configuration.
+
+    This is configuration, not runtime state.
+    """
+
+    name: str = "Vera"
+    version: str = "0.1.0"
+    environment: str = "development"
+    debug: bool = False
+
+
+# ============================================================
+# PATH CONFIGURATION
+# ============================================================
+
+@dataclass
+class PathConfig:
+    """
+    Filesystem locations used by Vera.
+
+    Paths are centralized so individual modules do not hardcode
+    filesystem locations.
+    """
+
+    root: Path = field(default_factory=lambda: Path("."))
+
+    data: Path = field(
+        default_factory=lambda: Path("data")
+    )
+
+    logs: Path = field(
+        default_factory=lambda: Path("logs")
+    )
+
+    cache: Path = field(
+        default_factory=lambda: Path("cache")
+    )
+
+    backups: Path = field(
+        default_factory=lambda: Path("backups")
+    )
+
+    def normalize(self) -> None:
+        """
+        Convert configured paths into Path objects.
+
+        This method does not create directories.
+        Directory creation belongs to a filesystem/bootstrap module.
+        """
+
+        self.root = Path(self.root)
+        self.data = Path(self.data)
+        self.logs = Path(self.logs)
+        self.cache = Path(self.cache)
+        self.backups = Path(self.backups)
+
+
+# ============================================================
+# MEMORY CONFIGURATION
+# ============================================================
+
+@dataclass
+class MemoryConfig:
+    """
+    Configuration governing memory subsystem capacities.
+
+    This does NOT contain memory itself.
+
+    Actual memory belongs to the memory subsystem.
+    """
+
+    working_memory_capacity: int = 7
+
+    enable_persistence: bool = True
+
+    maximum_recall_candidates: int = 32
+
+
+# ============================================================
+# PERSONALITY CONFIGURATION
+# ============================================================
+
+@dataclass
+class PersonalityConfig:
+    """
+    Configuration describing how the personality subsystem is enabled
+    and initialized.
+
+    Actual personality state belongs to personality.py.
+    """
+
+    enabled: bool = True
+
+    tone: str = "charming"
+
+    voice_profile: str = "irish"
+
+    allow_trait_adaptation: bool = True
+
+
+# ============================================================
+# PERCEPTION CONFIGURATION
+# ============================================================
+
+@dataclass
+class PerceptionConfig:
+    """
+    Capability switches for sensory/perceptual subsystems.
+
+    These flags do not directly access hardware.
+
+    A future sensor subsystem will determine whether hardware actually
+    exists and is accessible.
+    """
+
+    camera_enabled: bool = False
+    microphone_enabled: bool = False
+    speaker_enabled: bool = True
+
+    accelerometer_enabled: bool = False
+    temperature_sensor_enabled: bool = False
+    barometer_enabled: bool = False
+    gps_enabled: bool = False
+
+    touch_enabled: bool = False
+
+    smoke_sensor_enabled: bool = False
+    carbon_monoxide_sensor_enabled: bool = False
+
+
+# ============================================================
+# COGNITION CONFIGURATION
+# ============================================================
+
+@dataclass
+class CognitionConfig:
+    """
+    Configuration governing computational workload.
+
+    Workload tiers are SOFTWARE scheduling concepts.
+
+    They must not be interpreted as literal biological brain
+    equivalence or as permission to override physical hardware
+    safety mechanisms.
+    """
+
+    workload_tier: float = 1.0
+
+    background_processing_enabled: bool = True
+
+    maximum_reasoning_depth: int = 8
+
+    maximum_active_tasks: int = 4
+
+
+# ============================================================
+# HARDWARE CONFIGURATION
+# ============================================================
+
+@dataclass
+class HardwareConfig:
+    """
+    Hardware-awareness configuration.
+
+    This layer describes limits and monitoring preferences.
+
+    It does not directly manipulate clocks, voltage, firmware,
+    BIOS/UEFI, or physical overclocking controls.
+    """
+
+    monitoring_enabled: bool = True
+
+    thermal_monitoring_enabled: bool = True
+
+    target_temperature_c: float = 70.0
+
+    warning_temperature_c: float = 80.0
+
+    critical_temperature_c: float = 90.0
+
+    maximum_cpu_load_percent: float = 90.0
+
+    maximum_memory_load_percent: float = 90.0
+
+
+# ============================================================
+# SAFETY CONFIGURATION
+# ============================================================
+
+@dataclass
+class SafetyConfig:
+    """
+    System protection policies.
+
+    Safety configuration should always bias toward graceful
+    degradation rather than forcing computation beyond safe limits.
+    """
+
+    enabled: bool = True
+
+    graceful_degradation: bool = True
+
+    thermal_shutdown_protection: bool = True
+
+    memory_pressure_protection: bool = True
+
+    task_limit_protection: bool = True
+
+
+# ============================================================
+# LOGGING CONFIGURATION
+# ============================================================
+
+@dataclass
+class LoggingConfig:
+    """
+    Logging configuration.
+
+    Actual logging implementation belongs to logging.py.
+    """
+
+    level: str = "INFO"
+
+    console_enabled: bool = True
+
+    file_enabled: bool = True
+
+    structured_logging: bool = True
+
+
+# ============================================================
+# MASTER CONFIGURATION
+# ============================================================
+
+@dataclass
+class VeraConfig:
+    """
+    Root configuration object.
+
+    All configurable Vera subsystems are represented here.
+
+    This object should be passed into subsystems explicitly instead
+    of relying on hidden global configuration.
+    """
+
+    schema_version: int = CONFIG_SCHEMA_VERSION
+
+    system: SystemConfig = field(
+        default_factory=SystemConfig
+    )
+
+    paths: PathConfig = field(
+        default_factory=PathConfig
+    )
+
+    memory: MemoryConfig = field(
+        default_factory=MemoryConfig
+    )
+
+    personality: PersonalityConfig = field(
+        default_factory=PersonalityConfig
+    )
+
+    perception: PerceptionConfig = field(
+        default_factory=PerceptionConfig
+    )
+
+    cognition: CognitionConfig = field(
+        default_factory=CognitionConfig
+    )
+
+    hardware: HardwareConfig = field(
+        default_factory=HardwareConfig
+    )
+
+    safety: SafetyConfig = field(
+        default_factory=SafetyConfig
+    )
+
+    logging: LoggingConfig = field(
+        default_factory=LoggingConfig
+    )
+
+    # --------------------------------------------------------
+    # VALIDATION
+    # --------------------------------------------------------
+
+    def validate(self) -> None:
+        """
+        Validate configuration invariants.
+
+        Raises
+        ------
+        ValueError
+            If a configuration value is invalid.
+        """
+
+        if self.memory.working_memory_capacity < 1:
+            raise ValueError(
+                "working_memory_capacity must be >= 1"
+            )
+
+        if self.memory.maximum_recall_candidates < 1:
+            raise ValueError(
+                "maximum_recall_candidates must be >= 1"
+            )
+
+        if self.cognition.workload_tier <= 0:
+            raise ValueError(
+                "workload_tier must be greater than zero"
+            )
+
+        if self.cognition.maximum_reasoning_depth < 1:
+            raise ValueError(
+                "maximum_reasoning_depth must be >= 1"
+            )
+
+        if self.cognition.maximum_active_tasks < 1:
+            raise ValueError(
+                "maximum_active_tasks must be >= 1"
+            )
+
+        if not 0 < self.hardware.target_temperature_c < 150:
+            raise ValueError(
+                "target_temperature_c is outside a sane range"
+            )
+
+        if not 0 < self.hardware.warning_temperature_c < 150:
+            raise ValueError(
+                "warning_temperature_c is outside a sane range"
+            )
+
+        if not 0 < self.hardware.critical_temperature_c < 150:
+            raise ValueError(
+                "critical_temperature_c is outside a sane range"
+            )
+
+        if not (
+            self.hardware.target_temperature_c
+            < self.hardware.warning_temperature_c
+            < self.hardware.critical_temperature_c
+        ):
+            raise ValueError(
+                "thermal thresholds must satisfy "
+                "target < warning < critical"
+            )
+
+        if not 0 < self.hardware.maximum_cpu_load_percent <= 100:
+            raise ValueError(
+                "maximum_cpu_load_percent must be between 0 and 100"
+            )
+
+        if not 0 < self.hardware.maximum_memory_load_percent <= 100:
+            raise ValueError(
+                "maximum_memory_load_percent must be between 0 and 100"
+            )
+
+        if not 0 < self.cognition.maximum_active_tasks:
+            raise ValueError(
+                "maximum_active_tasks must be positive"
+            )
+
+    # --------------------------------------------------------
+    # SERIALIZATION
+    # --------------------------------------------------------
+
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert configuration into a plain dictionary.
+
+        Useful for JSON/YAML/TOML adapters later.
+        """
+
+        data = asdict(self)
+
+        def convert(value):
+            if isinstance(value, Path):
+                return str(value)
+
+            if isinstance(value, dict):
+                return {
+                    key: convert(item)
+                    for key, item in value.items()
+                }
+
+            if isinstance(value, list):
+                return [convert(item) for item in value]
+
+            return value
+
+        return convert(data)
+
+    # --------------------------------------------------------
+    # COPYING
+    # --------------------------------------------------------
+
+    def clone(self) -> "VeraConfig":
+        """
+        Return an independent copy of the configuration.
+        """
+
+        return copy.deepcopy(self)
+
+
+# ============================================================
+# FACTORY
+# ============================================================
+
+def create_default_config() -> VeraConfig:
+    """
+    Construct and validate the standard Vera configuration.
+    """
+
+    config = VeraConfig()
+
+    config.paths.normalize()
+    config.validate()
+
+    return config
+
+
+# ============================================================
+# SIMPLE OVERRIDE SUPPORT
+# ============================================================
+
+def apply_overrides(
+    config: VeraConfig,
+    overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> VeraConfig:
+    """
+    Apply explicit configuration overrides.
+
+    Example:
+
+        config = apply_overrides(
+            config,
+            {
+                "system": {
+                    "debug": True
+                },
+                "memory": {
+                    "working_memory_capacity": 9
+                }
+            }
+        )
+
+    Returns a cloned configuration rather than mutating the original.
+
+    This is intentional.
+
+    Configuration changes should be explicit and traceable.
+    """
+
+    result = config.clone()
+
+    if not overrides:
+        return result
+
+    for section_name, section_values in overrides.items():
+
+        section = getattr(result, section_name, None)
+
+        if section is None:
+            raise ValueError(
+                f"Unknown configuration section: {section_name}"
+            )
+
+        if not isinstance(section_values, dict):
+            raise TypeError(
+                f"Configuration section '{section_name}' "
+                "must contain a dictionary."
+            )
+
+        for key, value in section_values.items():
+
+            if not hasattr(section, key):
+                raise ValueError(
+                    f"Unknown configuration option: "
+                    f"{section_name}.{key}"
+                )
+
+            setattr(section, key, value)
+
+    result.paths.normalize()
+    result.validate()
+
+    return result
+
+
+# ============================================================
+# SELF TEST
+# ============================================================
+
+if __name__ == "__main__":
+
+    config = create_default_config()
+
+    print("Vera configuration initialized.")
+    print(f"Name: {config.system.name}")
+    print(f"Version: {config.system.version}")
+    print(
+        "Working memory:",
+        config.memory.working_memory_capacity
+    )
+    print(
+        "Personality enabled:",
+        config.personality.enabled
+    )
+    print(
+        "Camera enabled:",
+        config.perception.camera_enabled
+    )
+    print(
+        "Workload tier:",
+        config.cognition.workload_tier
+    )
+
+    config2 = apply_overrides(
+        config,
+        {
+            "system": {
+                "debug": True
+            },
+            "perception": {
+                "camera_enabled": True
+            },
+        },
+    )
+
+    print("\nOverride test:")
+    print("Debug:", config2.system.debug)
+    print(
+        "Camera:",
+        config2.perception.camera_enabled
+    )

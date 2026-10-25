@@ -1,0 +1,848 @@
+"""
+Vera Bishop — core/learning/procedural.py
+==========================================
+
+Script: 095
+Version: 0.3.0
+Status: Learning foundation / procedural-learning implementation
+
+Purpose
+-------
+Represent learning from procedures and their outcomes.
+
+The original project contract is:
+
+    from .records import LearningRecord
+
+    class ProceduralLearner:
+        def learn(self, procedure, outcome, source):
+            confidence = 0.8 if outcome else 0.3
+            return LearningRecord(
+                "procedural",
+                {
+                    "procedure": procedure,
+                    "outcome": outcome,
+                },
+                source,
+                confidence,
+            )
+
+This implementation preserves that contract while adding bounded,
+inspectable behavior around it.
+
+Architectural boundary
+-----------------------
+This module owns PROCEDURAL LEARNING POLICY.
+
+It does NOT own:
+    * procedural-memory persistence
+    * semantic memory
+    * episodic memory
+    * execution of procedures
+    * device control
+    * planning
+    * reinforcement policy
+    * personality
+    * autonomous self-modification
+
+Pipeline
+--------
+    procedure
+        |
+        v
+    outcome
+        |
+        v
+    ProceduralLearner
+        |
+        v
+    LearningRecord
+        |
+        +----> consolidation
+        +----> procedural memory
+        +----> reinforcement
+        +----> future transfer
+
+Important distinction
+---------------------
+Learning that a procedure produced an outcome is not the same as
+executing the procedure.
+
+This module records what was learned.
+
+It does not execute the procedure.
+
+Confidence
+----------
+The original workbook specifies:
+
+    successful/truthy outcome -> 0.8
+    unsuccessful/falsy outcome -> 0.3
+
+Those defaults are preserved.
+
+The implementation additionally allows bounded confidence overrides
+when a higher-level learning system already possesses better evidence.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import time
+from typing import Any
+
+from .records import LearningRecord
+
+
+# ============================================================================
+# SECTION 1 — CONSTANTS
+# ============================================================================
+
+DEFAULT_SUCCESS_CONFIDENCE = 0.8
+DEFAULT_FAILURE_CONFIDENCE = 0.3
+
+MIN_CONFIDENCE = 0.0
+MAX_CONFIDENCE = 1.0
+
+DEFAULT_SOURCE = "procedural_learning"
+
+
+# ============================================================================
+# SECTION 2 — ERRORS
+# ============================================================================
+
+class ProceduralLearningError(Exception):
+    """Base exception for procedural-learning failures."""
+
+
+class InvalidProcedureError(ProceduralLearningError):
+    """Raised when a procedure cannot be represented."""
+
+
+class InvalidOutcomeError(ProceduralLearningError):
+    """Raised when an outcome cannot be normalized."""
+
+
+# ============================================================================
+# SECTION 3 — UTILITY FUNCTIONS
+# ============================================================================
+
+def _clamp(
+    value: float,
+    minimum: float = MIN_CONFIDENCE,
+    maximum: float = MAX_CONFIDENCE,
+) -> float:
+    """
+    Clamp a numeric value to a bounded confidence range.
+    """
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return minimum
+
+    if not math.isfinite(value):
+        return minimum
+
+    return max(
+        minimum,
+        min(maximum, value),
+    )
+
+
+def _normalize_source(source: Any) -> str:
+    """
+    Normalize provenance/source information.
+    """
+    if source is None:
+        return DEFAULT_SOURCE
+
+    value = str(source).strip()
+
+    return value or DEFAULT_SOURCE
+
+
+# ============================================================================
+# SECTION 4 — PROCEDURAL LEARNING RESULT
+# ============================================================================
+
+@dataclass(frozen=True)
+class ProceduralLearningResult:
+    """
+    Inspectable metadata surrounding a procedural LearningRecord.
+
+    The LearningRecord remains the canonical learning artifact.
+
+    This wrapper is intentionally optional so the original:
+
+        learner.learn(...)
+
+    contract continues returning LearningRecord directly.
+    """
+
+    record: LearningRecord
+    successful: bool
+    confidence: float
+    source: str
+    created_at: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the result to plain serializable data.
+        """
+        record = self.record
+
+        return {
+            "kind": record.kind,
+            "content": record.content,
+            "source": record.source,
+            "confidence": record.confidence,
+            "reinforcement": record.reinforcement,
+            "created_at": record.created_at,
+            "successful": self.successful,
+            "learning_confidence": self.confidence,
+            "learning_source": self.source,
+            "result_created_at": self.created_at,
+        }
+
+
+# ============================================================================
+# SECTION 5 — PROCEDURAL LEARNER
+# ============================================================================
+
+class ProceduralLearner:
+    """
+    Learn from procedure/outcome pairs.
+
+    Original interface
+    ------------------
+        learn(procedure, outcome, source)
+
+    Example
+    -------
+        learner = ProceduralLearner()
+
+        record = learner.learn(
+            procedure="sort_files",
+            outcome=True,
+            source="execution",
+        )
+
+    The returned object is a LearningRecord with:
+
+        kind       = "procedural"
+        content    = {
+            "procedure": procedure,
+            "outcome": outcome,
+        }
+        source     = source
+        confidence = 0.8 for success
+                     0.3 for failure
+
+    This preserves the project's original foundation contract.
+    """
+
+    name = "procedural"
+    version = "0.3.0"
+
+    def __init__(
+        self,
+        *,
+        success_confidence: float = DEFAULT_SUCCESS_CONFIDENCE,
+        failure_confidence: float = DEFAULT_FAILURE_CONFIDENCE,
+    ) -> None:
+        self.success_confidence = _clamp(
+            success_confidence
+        )
+
+        self.failure_confidence = _clamp(
+            failure_confidence
+        )
+
+    # ------------------------------------------------------------------------
+    # Core learning
+    # ------------------------------------------------------------------------
+
+    def learn(
+        self,
+        procedure: Any,
+        outcome: Any,
+        source: Any,
+    ) -> LearningRecord:
+        """
+        Create a procedural LearningRecord.
+
+        This is the primary compatibility method.
+
+        Truthy outcomes receive the project's original success confidence
+        of 0.8.
+
+        Falsy outcomes receive the project's original failure confidence
+        of 0.3.
+        """
+        normalized_procedure = self._validate_procedure(
+            procedure
+        )
+
+        normalized_source = _normalize_source(
+            source
+        )
+
+        successful = bool(outcome)
+
+        confidence = (
+            self.success_confidence
+            if successful
+            else self.failure_confidence
+        )
+
+        return LearningRecord(
+            "procedural",
+            {
+                "procedure": normalized_procedure,
+                "outcome": outcome,
+            },
+            normalized_source,
+            confidence,
+        )
+
+    # ------------------------------------------------------------------------
+    # Explicit success/failure methods
+    # ------------------------------------------------------------------------
+
+    def learn_success(
+        self,
+        procedure: Any,
+        source: Any,
+    ) -> LearningRecord:
+        """
+        Convenience method for a successful procedure.
+        """
+        return self.learn(
+            procedure,
+            True,
+            source,
+        )
+
+    def learn_failure(
+        self,
+        procedure: Any,
+        source: Any,
+    ) -> LearningRecord:
+        """
+        Convenience method for an unsuccessful procedure.
+        """
+        return self.learn(
+            procedure,
+            False,
+            source,
+        )
+
+    # ------------------------------------------------------------------------
+    # Rich result
+    # ------------------------------------------------------------------------
+
+    def learn_with_metadata(
+        self,
+        procedure: Any,
+        outcome: Any,
+        source: Any,
+    ) -> ProceduralLearningResult:
+        """
+        Produce the normal LearningRecord plus inspectable metadata.
+
+        This does not change the canonical learning record.
+        """
+        record = self.learn(
+            procedure,
+            outcome,
+            source,
+        )
+
+        successful = bool(outcome)
+
+        return ProceduralLearningResult(
+            record=record,
+            successful=successful,
+            confidence=record.confidence,
+            source=record.source,
+            created_at=time.time(),
+        )
+
+    # ------------------------------------------------------------------------
+    # Procedure validation
+    # ------------------------------------------------------------------------
+
+    @staticmethod
+    def _validate_procedure(
+        procedure: Any,
+    ) -> Any:
+        """
+        Validate that a procedure can be represented.
+
+        Procedures may be arbitrary structured data.
+
+        Examples:
+
+            "open_application"
+
+            {
+                "name": "open_application",
+                "steps": [...]
+            }
+
+            ["step_a", "step_b"]
+
+        The learner does not interpret the procedure's semantics.
+        """
+        if procedure is None:
+            raise InvalidProcedureError(
+                "procedure cannot be None"
+            )
+
+        return procedure
+
+    # ------------------------------------------------------------------------
+    # Confidence configuration
+    # ------------------------------------------------------------------------
+
+    def set_confidence_policy(
+        self,
+        *,
+        success: float | None = None,
+        failure: float | None = None,
+    ) -> None:
+        """
+        Update confidence defaults.
+
+        Values remain bounded to [0.0, 1.0].
+        """
+        if success is not None:
+            self.success_confidence = _clamp(
+                success
+            )
+
+        if failure is not None:
+            self.failure_confidence = _clamp(
+                failure
+            )
+
+    # ------------------------------------------------------------------------
+    # Inspection
+    # ------------------------------------------------------------------------
+
+    def describe(self) -> dict[str, Any]:
+        """
+        Describe this learning mechanism without exposing external state.
+        """
+        return {
+            "name": self.name,
+            "version": self.version,
+            "type": "procedural_learning",
+            "success_confidence": self.success_confidence,
+            "failure_confidence": self.failure_confidence,
+            "execution": False,
+            "memory_ownership": False,
+        }
+
+
+# ============================================================================
+# SECTION 6 — PROCEDURE HISTORY HELPER
+# ============================================================================
+
+class ProceduralLearningHistory:
+    """
+    Small bounded in-process history for procedural learning results.
+
+    This is NOT procedural memory.
+
+    It exists to support local learning workflows, diagnostics, and tests.
+
+    Long-term persistence belongs to the memory subsystem.
+    """
+
+    def __init__(
+        self,
+        max_records: int = 256,
+    ) -> None:
+        if max_records < 1:
+            raise ValueError(
+                "max_records must be >= 1"
+            )
+
+        self.max_records = int(
+            max_records
+        )
+
+        self._records: list[LearningRecord] = []
+
+    def add(
+        self,
+        record: LearningRecord,
+    ) -> LearningRecord:
+        """
+        Add a learning record to bounded local history.
+        """
+        if record is None:
+            raise ValueError(
+                "record cannot be None"
+            )
+
+        self._records.append(record)
+
+        if len(self._records) > self.max_records:
+            del self._records[
+                :-self.max_records
+            ]
+
+        return record
+
+    def recent(
+        self,
+        limit: int = 10,
+    ) -> list[LearningRecord]:
+        """
+        Return the newest records first.
+        """
+        if limit < 1:
+            return []
+
+        return list(
+            reversed(
+                self._records[-limit:]
+            )
+        )
+
+    def successful(
+        self,
+    ) -> list[LearningRecord]:
+        """
+        Return records representing successful outcomes.
+        """
+        return [
+            record
+            for record in self._records
+            if bool(
+                record.content.get("outcome")
+            )
+        ]
+
+    def failed(
+        self,
+    ) -> list[LearningRecord]:
+        """
+        Return records representing unsuccessful outcomes.
+        """
+        return [
+            record
+            for record in self._records
+            if not bool(
+                record.content.get("outcome")
+            )
+        ]
+
+    def clear(self) -> None:
+        """
+        Clear only this local bounded history.
+        """
+        self._records.clear()
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+
+# ============================================================================
+# SECTION 7 — PROCEDURAL LEARNING COMPARISON
+# ============================================================================
+
+def compare_outcomes(
+    first: LearningRecord,
+    second: LearningRecord,
+) -> dict[str, Any]:
+    """
+    Compare two procedural learning records.
+
+    This is intentionally descriptive rather than prescriptive.
+
+    It does not decide which procedure Vera should execute.
+    """
+    if first.kind != "procedural":
+        raise ProceduralLearningError(
+            "first record is not procedural"
+        )
+
+    if second.kind != "procedural":
+        raise ProceduralLearningError(
+            "second record is not procedural"
+        )
+
+    first_procedure = first.content.get(
+        "procedure"
+    )
+
+    second_procedure = second.content.get(
+        "procedure"
+    )
+
+    first_outcome = bool(
+        first.content.get("outcome")
+    )
+
+    second_outcome = bool(
+        second.content.get("outcome")
+    )
+
+    return {
+        "same_procedure": (
+            first_procedure == second_procedure
+        ),
+        "first_outcome": first_outcome,
+        "second_outcome": second_outcome,
+        "outcome_changed": (
+            first_outcome != second_outcome
+        ),
+        "first_confidence": first.confidence,
+        "second_confidence": second.confidence,
+        "confidence_delta": (
+            second.confidence
+            - first.confidence
+        ),
+    }
+
+
+# ============================================================================
+# SECTION 8 — MODULE SELF-TEST
+# ============================================================================
+
+def self_test() -> dict[str, bool]:
+    """
+    Dependency-light smoke tests for script 095.
+    """
+    results: dict[str, bool] = {}
+
+    learner = ProceduralLearner()
+
+    # ------------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------------
+
+    results["learner_creation"] = (
+        learner.name == "procedural"
+    )
+
+    # ------------------------------------------------------------------------
+    # Successful learning
+    # ------------------------------------------------------------------------
+
+    successful = learner.learn(
+        procedure="open_application",
+        outcome=True,
+        source="execution",
+    )
+
+    results["successful_kind"] = (
+        successful.kind == "procedural"
+    )
+
+    results["successful_content"] = (
+        successful.content["procedure"]
+        == "open_application"
+        and successful.content["outcome"] is True
+    )
+
+    results["successful_confidence"] = (
+        successful.confidence == 0.8
+    )
+
+    results["successful_source"] = (
+        successful.source == "execution"
+    )
+
+    # ------------------------------------------------------------------------
+    # Failed learning
+    # ------------------------------------------------------------------------
+
+    failed = learner.learn(
+        procedure="open_application",
+        outcome=False,
+        source="execution",
+    )
+
+    results["failed_confidence"] = (
+        failed.confidence == 0.3
+    )
+
+    results["failed_outcome"] = (
+        failed.content["outcome"] is False
+    )
+
+    # ------------------------------------------------------------------------
+    # Convenience methods
+    # ------------------------------------------------------------------------
+
+    success_record = learner.learn_success(
+        "backup_files",
+        "test",
+    )
+
+    failure_record = learner.learn_failure(
+        "backup_files",
+        "test",
+    )
+
+    results["success_helper"] = (
+        success_record.confidence == 0.8
+    )
+
+    results["failure_helper"] = (
+        failure_record.confidence == 0.3
+    )
+
+    # ------------------------------------------------------------------------
+    # Rich metadata
+    # ------------------------------------------------------------------------
+
+    rich = learner.learn_with_metadata(
+        procedure={
+            "name": "sort_files",
+            "steps": [
+                "scan",
+                "classify",
+                "move",
+            ],
+        },
+        outcome=True,
+        source="simulation",
+    )
+
+    results["rich_result"] = (
+        rich.successful is True
+        and rich.confidence == 0.8
+        and rich.record.kind == "procedural"
+    )
+
+    # ------------------------------------------------------------------------
+    # History
+    # ------------------------------------------------------------------------
+
+    history = ProceduralLearningHistory(
+        max_records=3
+    )
+
+    history.add(successful)
+    history.add(failed)
+    history.add(success_record)
+    history.add(failure_record)
+
+    results["history_bounded"] = (
+        len(history) == 3
+    )
+
+    results["history_recent"] = (
+        len(history.recent(2)) == 2
+    )
+
+    results["history_success"] = (
+        len(history.successful()) == 1
+    )
+
+    results["history_failure"] = (
+        len(history.failed()) == 2
+    )
+
+    # ------------------------------------------------------------------------
+    # Comparison
+    # ------------------------------------------------------------------------
+
+    comparison = compare_outcomes(
+        successful,
+        failed,
+    )
+
+    results["comparison"] = (
+        comparison["same_procedure"] is True
+        and comparison["outcome_changed"] is True
+        and comparison["confidence_delta"] == -0.5
+    )
+
+    # ------------------------------------------------------------------------
+    # Configuration
+    # ------------------------------------------------------------------------
+
+    learner.set_confidence_policy(
+        success=0.9,
+        failure=0.2,
+    )
+
+    configured = learner.learn(
+        "configured_procedure",
+        True,
+        "test",
+    )
+
+    results["confidence_configuration"] = (
+        configured.confidence == 0.9
+    )
+
+    configured_failure = learner.learn(
+        "configured_procedure",
+        False,
+        "test",
+    )
+
+    results["failure_configuration"] = (
+        configured_failure.confidence == 0.2
+    )
+
+    # ------------------------------------------------------------------------
+    # Description
+    # ------------------------------------------------------------------------
+
+    description = learner.describe()
+
+    results["description"] = (
+        description["name"] == "procedural"
+        and description["type"]
+        == "procedural_learning"
+        and description["execution"] is False
+        and description["memory_ownership"] is False
+    )
+
+    # ------------------------------------------------------------------------
+    # Invalid procedure
+    # ------------------------------------------------------------------------
+
+    try:
+        learner.learn(
+            None,
+            True,
+            "test",
+        )
+    except InvalidProcedureError:
+        results["invalid_procedure_rejected"] = True
+    else:
+        results["invalid_procedure_rejected"] = False
+
+    return results
+
+
+# ============================================================================
+# SECTION 9 — SCRIPT ENTRY POINT
+# ============================================================================
+
+if __name__ == "__main__":
+    results = self_test()
+
+    failed = [
+        name
+        for name, passed in results.items()
+        if not passed
+    ]
+
+    if failed:
+        raise SystemExit(
+            "ProceduralLearner self-test failed: "
+            + ", ".join(failed)
+        )
+
+    print("ProceduralLearner self-test passed.")
